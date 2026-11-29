@@ -3,7 +3,7 @@
 Question levels follow RTTI: R = reproductie (weten), T1 = toepassen bekend, T2 = toepassen nieuw, I = inzicht.
 """
 
-TOETS_DATUM = "2026-12-14"
+TOETS_DATUM = "2026-12-19"
 
 WQ = {
     "wq1": "WQ1 · Wonderen van de oceanen (Noordzee, Waddenzee)",
