@@ -82,3 +82,13 @@ def email_from(token):
         return email or None
     except Exception:  # noqa  (bad token, network problem, ...): just no single sign-on
         return None
+
+
+def same_address(email):
+    """Canonical form of an address: Gmail ignores dots and +labels (jp.allers69 = jpallers69)."""
+    email = (email or "").strip().lower()
+    name, _, domain = email.partition("@")
+    if domain in ("gmail.com", "googlemail.com"):
+        name = name.split("+", 1)[0].replace(".", "")
+        domain = "gmail.com"
+    return f"{name}@{domain}"

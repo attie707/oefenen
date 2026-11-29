@@ -252,7 +252,9 @@ class Handler(BaseHTTPRequestHandler):
         if not email:
             return
         self.sso_email = email
-        u = con.execute("SELECT id, must_change FROM users WHERE lower(email)=?", (email,)).fetchone()
+        want = sso.same_address(email)
+        u = next((r for r in con.execute("SELECT id, must_change, email FROM users WHERE email IS NOT NULL AND email<>''")
+                  if sso.same_address(r["email"]) == want), None)
         if u:
             if u["must_change"]:
                 # first Google login: retire the temporary password, the account is now 'Google only'
