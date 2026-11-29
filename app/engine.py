@@ -10,11 +10,11 @@ from collections import defaultdict, deque
 
 DAILY_GOAL = 20
 XP_CORRECT, XP_ALMOST = 10, 4
-BOX_WEIGHT = {0: 3, 1: 10, 2: 5, 3: 2, 4: 1, 5: 0.5}
+BOX_WEIGHT = {0: 6, 1: 10, 2: 5, 3: 2, 4: 1, 5: 0.5}
 
 LOCK = threading.Lock()
 PENDING = {}                                      # qid -> question incl. answer
-RECENT = defaultdict(lambda: deque(maxlen=4))     # (uid, module) -> last items
+RECENT = defaultdict(lambda: deque(maxlen=4))     # (uid, module, mode) -> last items
 
 
 class ApiError(Exception):
@@ -55,10 +55,15 @@ def load_progress(con, uid, module, mode):
 
 def pick_item(con, uid, module, mode, pool):
     prog = load_progress(con, uid, module, mode)
-    recent = RECENT[(uid, module)]
-    cand = [i for i in pool if i not in recent] if len(pool) > 5 else list(pool)
+    recent = RECENT[(uid, module, mode)]
+    # never the same as the last one(s): in a small group skip the last half, in a big group the last 4
+    skip = list(recent)[-min(4, len(pool) // 2):] if len(pool) > 1 else []
+    cand = [i for i in pool if i not in skip] or list(pool)
     box1 = [i for i in cand if prog.get(i, {}).get("box") == 1]
-    if box1 and random.random() < 0.35:
+    unseen = [i for i in cand if i not in prog]
+    if unseen and len(pool) <= 40 and random.random() < 0.8:     # small group: first see everything once
+        choice = random.choice(unseen)
+    elif box1 and random.random() < 0.35:
         choice = random.choice(box1)
     else:
         weights = [BOX_WEIGHT[prog.get(i, {}).get("box", 0)] for i in cand]
