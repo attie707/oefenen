@@ -3,7 +3,8 @@
   oefenen-admin list                 show all accounts
   oefenen-admin reset <username>     give the account a new temporary password (must be changed at login)
   oefenen-admin role <username> <student|teacher|admin>
-  oefenen-admin email <username> <address>   link a Google address (use "-" to remove)
+  oefenen-admin email <username> <address>   link a Google address (several: a@x.nl,b@gmail.com; "-" removes)
+  oefenen-admin email-add <username> <address>   add one more Google address to an account
   oefenen-admin delete <username>            delete the account and all its scores
   oefenen-admin add <username> "<name>" <student|teacher|admin> <google-address> [en|nl]
                                              new account that logs in with Google (no password needed)
@@ -14,6 +15,9 @@ import os
 import secrets
 import sqlite3
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sso  # noqa: E402
 
 DB = os.path.join(os.environ.get("DATA_DIR", "/var/lib/oefenen"), "oefenen.db")
 WORDS = ["Sun", "Cat", "Apple", "Cheese", "Moon", "Bike", "Beach", "Book", "Tree", "Train", "Cloud", "Star", "Boat", "Tulip", "Mango"]
@@ -51,13 +55,21 @@ def main(args):
             n = con.execute("UPDATE users SET role=? WHERE username=?", (args[2], args[1].lower())).rowcount
         print("Done" if n else f"No account '{args[1]}'")
         return
-    if args[0] == "email" and len(args) == 3:
-        user, addr = args[1].lower(), args[2].strip().lower()
-        addr = None if addr == "-" else addr
-        if addr and ("@" not in addr or "." not in addr.split("@")[-1]):
-            sys.exit(f"'{addr}' is not a valid e-mail address")
-        if addr and con.execute("SELECT 1 FROM users WHERE lower(email)=? AND username<>?", (addr, user)).fetchone():
-            sys.exit(f"{addr} is already linked to another account")
+    if args[0] in ("email", "email-add") and len(args) == 3:
+        user = args[1].lower()
+        new = [] if args[2].strip() == "-" else sso.addresses(args[2])
+        if args[0] == "email-add":
+            cur = con.execute("SELECT email FROM users WHERE username=?", (user,)).fetchone()
+            if not cur:
+                sys.exit(f"No account '{user}'")
+            new = sso.addresses(cur[0]) + new
+        for a in new:
+            if "@" not in a or "." not in a.split("@")[-1]:
+                sys.exit(f"'{a}' is not a valid e-mail address")
+            for (other,) in con.execute("SELECT email FROM users WHERE email IS NOT NULL AND username<>?", (user,)):
+                if sso.matches(other, a):
+                    sys.exit(f"{a} is already linked to another account")
+        addr = ", ".join(dict.fromkeys(new)) or None
         with con:
             n = con.execute("UPDATE users SET email=? WHERE username=?", (addr, user)).rowcount
         print(f"{user} -> {addr or '(no e-mail)'}" if n else f"No account '{user}'")
@@ -85,7 +97,7 @@ def main(args):
             sys.exit(f"'{addr}' is not a valid e-mail address")
         if con.execute("SELECT 1 FROM users WHERE username=?", (user,)).fetchone():
             sys.exit(f"Account '{user}' already exists")
-        if con.execute("SELECT 1 FROM users WHERE lower(email)=?", (addr,)).fetchone():
+        if any(sso.matches(o, addr) for (o,) in con.execute("SELECT email FROM users WHERE email IS NOT NULL")):
             sys.exit(f"{addr} is already linked to another account")
         salt = secrets.token_hex(16)
         h = hashlib.pbkdf2_hmac("sha256", secrets.token_urlsafe(24).encode(), salt.encode(), 200_000).hex()

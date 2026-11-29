@@ -12,8 +12,8 @@ const TXT = {
     name: "Name", username: "Username", password: "Password", create_account: "Create account",
     hello: "Hello!", login: "Log in",
     sso_unlinked: e => `You are signed in with Google as <b>${e}</b>, but no account here is linked to that address yet. Ask the administrator to add it (Admin → e-mail), or log in with your username and password.`,
-    email: "Google e-mail", email_hint: "Optional. With this address the person can log in with Google (via Cloudflare Access).",
-    set_email: "E-mail", email_prompt: n => `Google e-mail address for ${n} (leave empty to remove):`, email_saved: "E-mail saved",
+    email: "Google e-mail", email_hint: "Optional. With this address the person can log in with Google (via Cloudflare Access). Several addresses: separate them with a comma.",
+    set_email: "E-mail", email_prompt: n => `Google e-mail address(es) for ${n}, separated by a comma (leave empty to remove):`, email_saved: "E-mail saved",
     linked_google: "Linked Google account", via_google: "You are logged in with Google.", not_linked: "not linked",
     cookie_lost: "Your password was correct, but this browser did not keep the login. Allow cookies for this site, or try the https address.",
     new_pw: "New password", new_pw_intro: n => `Hi ${n}! Please choose a new, strong password before you continue.`,
@@ -47,8 +47,8 @@ const TXT = {
     name: "Naam", username: "Gebruikersnaam", password: "Wachtwoord", create_account: "Account aanmaken",
     hello: "Hallo!", login: "Inloggen",
     sso_unlinked: e => `Je bent met Google ingelogd als <b>${e}</b>, maar dat adres hoort nog bij geen enkel account. Vraag de beheerder om het toe te voegen (Beheer → e-mail), of log in met je gebruikersnaam en wachtwoord.`,
-    email: "Google-e-mailadres", email_hint: "Optioneel. Met dit adres kan iemand inloggen met Google (via Cloudflare Access).",
-    set_email: "E-mail", email_prompt: n => `Google-e-mailadres voor ${n} (leeg laten om te verwijderen):`, email_saved: "E-mail opgeslagen",
+    email: "Google-e-mailadres", email_hint: "Optioneel. Met dit adres kan iemand inloggen met Google (via Cloudflare Access). Meerdere adressen: scheid ze met een komma.",
+    set_email: "E-mail", email_prompt: n => `Google-e-mailadres(sen) voor ${n}, gescheiden door een komma (leeg laten om te verwijderen):`, email_saved: "E-mail opgeslagen",
     linked_google: "Gekoppeld Google-account", via_google: "Je bent ingelogd met Google.", not_linked: "niet gekoppeld",
     cookie_lost: "Je wachtwoord klopte, maar deze browser heeft de login niet bewaard. Sta cookies toe voor deze site, of probeer het https-adres.",
     new_pw: "Nieuw wachtwoord", new_pw_intro: n => `Hallo ${n}! Kies eerst een nieuw, sterk wachtwoord voordat je verder gaat.`,
@@ -266,7 +266,7 @@ async function viewAdmin(msg) {
       <div><label>${t("name")}</label><input name="name" required></div>
       <div><label>${t("username")}</label><input name="username" autocapitalize="none" required></div>
       <div><label>${t("role")}</label><select name="role"><option value="student">${t("r_student")}</option><option value="teacher">${t("r_teacher")}</option><option value="admin">${t("r_admin")}</option></select></div>
-      <div><label>${t("email")}</label><input name="email" type="email" autocapitalize="none" placeholder="name@gmail.com"></div>
+      <div><label>${t("email")}</label><input name="email" type="email" multiple autocapitalize="none" placeholder="name@gmail.com"></div>
       <div><label>${t("language")}</label><select name="lang"><option value="en">English</option><option value="nl">Nederlands</option></select></div>
       <div><label>${t("temp_pw")}</label><div class="row" style="flex-wrap:nowrap"><input name="password" id="newpw" required><button type="button" class="secondary" id="gen" title="🎲">🎲</button></div></div>
     </div><p class="small muted">${t("first_login_note")} ${t("email_hint")}</p>

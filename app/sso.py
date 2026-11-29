@@ -92,3 +92,14 @@ def same_address(email):
         name = name.split("+", 1)[0].replace(".", "")
         domain = "gmail.com"
     return f"{name}@{domain}"
+
+
+def addresses(field):
+    """An account can have several Google addresses, stored as 'a@x.nl, b@gmail.com'."""
+    import re
+    return [a for a in re.split(r"[\s,;]+", (field or "").strip().lower()) if a]
+
+
+def matches(field, email):
+    want = same_address(email)
+    return any(same_address(a) == want for a in addresses(field))

@@ -252,9 +252,8 @@ class Handler(BaseHTTPRequestHandler):
         if not email:
             return
         self.sso_email = email
-        want = sso.same_address(email)
         u = next((r for r in con.execute("SELECT id, must_change, email FROM users WHERE email IS NOT NULL AND email<>''")
-                  if sso.same_address(r["email"]) == want), None)
+                  if sso.matches(r["email"], email)), None)
         if u:
             if u["must_change"]:
                 # first Google login: retire the temporary password, the account is now 'Google only'
@@ -415,15 +414,17 @@ class Handler(BaseHTTPRequestHandler):
         return {"ok": True, "id": cur.lastrowid}
 
     def _clean_email(self, con, email, lang, uid=None):
-        email = (email or "").strip().lower()
-        if not email:
+        addrs = sso.addresses(email)
+        if not addrs:
             return None
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-            raise ApiError(400, {"en": "That is not a valid e-mail address", "nl": "Dat is geen geldig e-mailadres"}[lang])
-        if con.execute("SELECT 1 FROM users WHERE lower(email)=? AND id<>?", (email, uid or 0)).fetchone():
-            raise ApiError(400, {"en": "That e-mail address is already linked to another account",
-                                 "nl": "Dat e-mailadres hoort al bij een ander account"}[lang])
-        return email
+        for a in addrs:
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", a):
+                raise ApiError(400, {"en": f"{a} is not a valid e-mail address", "nl": f"{a} is geen geldig e-mailadres"}[lang])
+            for r in con.execute("SELECT email FROM users WHERE email IS NOT NULL AND id<>?", (uid or 0,)):
+                if sso.matches(r["email"], a):
+                    raise ApiError(400, {"en": f"{a} is already linked to another account",
+                                         "nl": f"{a} hoort al bij een ander account"}[lang])
+        return ", ".join(dict.fromkeys(addrs))
 
     def api_post_users_email(self, con, qs):
         me = self.user(con, admin=True)
