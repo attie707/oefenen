@@ -46,7 +46,7 @@ async function say(text, slow = false) {
   if (TTS_SERVER) {
     try {
       player.pause();
-      player.src = `/api/m/${MODULE}/tts?v=2&t=` + encodeURIComponent(text);
+      player.src = `/api/m/${MODULE}/tts?v=3&t=` + encodeURIComponent(text);
       player.defaultPlaybackRate = player.playbackRate = slow ? 0.7 : 1;
       await player.play();
       return;
@@ -152,7 +152,6 @@ async function viewMC(focus) {
     $(".qhead .chip").outerHTML = sessionBar(s);
     $("#fb").innerHTML = feedbackHTML(res) + `<button class="next" id="nx">Volgende ↵</button>`;
     $("#nx").onclick = next; $("#nx").focus();
-    if (res.result === "correct") say(res.say);
   }
   const key = e => {
     if (!answered && /^[1-5]$/.test(e.key) && q) answer(+e.key - 1);

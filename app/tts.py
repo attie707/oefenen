@@ -23,6 +23,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from array import array
 from xml.sax.saxutils import escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +38,48 @@ GEMINI_DAILY_LIMIT = int(os.environ.get("GEMINI_DAILY_LIMIT", "600") or 0)
 GEMINI_PREWARM = os.environ.get("GEMINI_PREWARM", "1") != "0"
 _DAY = {"date": "", "n": 0}
 _DAY_LOCK = threading.Lock()
+
+
+def trim_pcm(pcm, rate):
+    """Cut hiss/noise before and after the spoken word, with a short fade. pcm = 16-bit mono."""
+    a = array("h", pcm[: len(pcm) // 2 * 2])
+    if len(a) < rate // 10:
+        return pcm
+    peak = max(max(a), -min(a)) or 1
+    win = rate // 100                                   # 10 ms
+    thr = peak * 0.05 * win                             # window counts as speech above 5% of the peak
+    loud = lambda i: sum(map(abs, a[i:i + win])) > thr  # noqa: E731
+    start = 0
+    while start < len(a) - win and not loud(start):
+        start += win
+    end = len(a) - win
+    while end > start and not loud(end):
+        end -= win
+    start = max(0, start - rate // 20)                  # keep 50 ms before
+    end = min(len(a), end + win + rate // 8)            # keep 125 ms after
+    out = a[start:end]
+    fade = min(len(out), rate // 25)                    # 40 ms fade-out
+    for k in range(fade):
+        i = len(out) - fade + k
+        out[i] = int(out[i] * (fade - k) / fade)
+    fade_in = min(len(out), rate // 200)                # 5 ms fade-in against a click
+    for k in range(fade_in):
+        out[k] = int(out[k] * k / fade_in)
+    return out.tobytes()
+
+
+def trim_wav(path):
+    with wave.open(path) as w:
+        params, pcm = w.getparams(), w.readframes(w.getnframes())
+    if params.sampwidth != 2 or params.nchannels != 1:
+        return
+    new = trim_pcm(pcm, params.framerate)
+    if len(new) != len(pcm):
+        tmp = path + ".tmp"
+        with wave.open(tmp, "wb") as w:
+            w.setparams(params)
+            w.writeframes(new)
+        os.replace(tmp, path)
 
 
 def _count_gemini_request():
@@ -88,6 +131,7 @@ class TTS:
         self.engine = self.engines[0] if self.engines else None
         if "gemini" in self.engines:
             self._clean_old_gemini()
+        threading.Thread(target=self._trim_old, daemon=True).start()
         desc = ", then ".join(f"{e} ({self._voice(e)})" for e in self.engines) or "browser"
         print(f"Speech {lang}: {desc}", flush=True)
 
@@ -110,6 +154,23 @@ class TTS:
         open(marker, "w").close()
         if n:
             print(f"Speech {self.lang}: removed {n} old Gemini sounds, they will be made again", flush=True)
+
+    def _trim_old(self):
+        """One time: cut the noise tail off all sounds that were made before trimming existed."""
+        marker = os.path.join(self.dir, ".trim1")
+        if os.path.exists(marker):
+            return
+        n = 0
+        for f in os.listdir(self.dir):
+            if f.endswith(".wav"):
+                try:
+                    trim_wav(os.path.join(self.dir, f))
+                    n += 1
+                except Exception:  # noqa
+                    pass
+        open(marker, "w").close()
+        if n:
+            print(f"Speech {self.lang}: cleaned up the end of {n} saved sounds", flush=True)
 
     def _voice(self, engine):
         return {"gemini": self.gemini_voice + "-" + GEMINI_CACHE, "azure": self.azure_voice,
@@ -214,7 +275,7 @@ class TTS:
                 w.setnchannels(1)
                 w.setsampwidth(2)
                 w.setframerate(rate)
-                w.writeframes(pcm)
+                w.writeframes(trim_pcm(pcm, rate))
             os.replace(tmp, path)
             return
         raise RuntimeError(last or "no Gemini TTS model available")
@@ -252,6 +313,10 @@ class TTS:
                 self.worker.stdin.flush()
                 reply = self.worker.stdout.readline().strip()
                 if reply == "ok":
+                    try:
+                        trim_wav(path)
+                    except Exception:  # noqa
+                        pass
                     return
                 raise RuntimeError(reply or "worker stopped")
             except (BrokenPipeError, OSError):
