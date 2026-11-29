@@ -9,6 +9,7 @@ It's pure Python with **no dependencies** and uses SQLite for storage, with natu
 | 🇳🇱 Dutch | beginners (A1–A2), all in Dutch | 📘 8 sentence-building lessons (explained in English, colour-coded), words with pictures (de/het), verbs in 3 tenses, word order, listening |
 | 🇺🇦 Ukrainian | the whole family, menus in English or Dutch | the 33 Cyrillic letters in 3 groups (with chart), 106 words with pictures, family phrases, listening, on-screen Cyrillic keyboard, Latin letters on/off |
 | 🗺️ Topography Europe | groep 7/8, in Dutch | the 45 countries of the school worksheet *Landen in Europa [1]* with the same numbers: find on the map, name it, find the number, type it, practice test with a grade |
+| 🌊 Geography: Oceans | year 2 (HMB), in Dutch | theme "Oceanen" WQ1–WQ6: 82 terms (choose/type), 146 test questions at RTTI level R/T1/T2/I, put processes in order, oceans/gyres/Europe on the map, practice test with a grade and countdown to the test. Content in `app/modules/aardrijkskunde/content.py`; maps built with `tools/build_ak_maps.py` |
 
 The map is generated from [Natural Earth](https://www.naturalearthdata.com) (public domain) with `tools/build_map.py`.
 
