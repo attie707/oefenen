@@ -7,6 +7,7 @@ It's pure Python with **no dependencies** and uses SQLite for storage, with natu
 |---|---|---|
 | 🇫🇷 French | Dutch-speaking pupils | être, avoir, -er verbs: quiz, spelling levels, listening/dictation, speed round |
 | 🇳🇱 Dutch | beginners (A1–A2), all in Dutch | 📘 8 sentence-building lessons (explained in English, colour-coded), words with pictures (de/het), verbs in 3 tenses, word order, listening |
+| 👗 TaalCompleet A1 · Thema 6 | Dutch learners, all in Dutch | practice for the test of theme 6 'De kleren': 10 explanation cards, word list (de/het, plural, 🔊, optional Ukrainian), words, de/het, spelling, listening, willen, welk/welke, in the shop, telling time, big numbers, reading, sentence building, writing with example and checklist, practice test with a grade |
 | 🇺🇦 Ukrainian | the whole family, menus in English or Dutch | the 33 Cyrillic letters in 3 groups (with chart), 106 words with pictures, family phrases, listening, on-screen Cyrillic keyboard, Latin letters on/off |
 | 🗺️ Topography Europe | groep 7/8, in Dutch | the 45 countries of the school worksheet *Landen in Europa [1]* with the same numbers: find on the map, name it, find the number, type it, practice test with a grade |
 | 🌊 Geography: Oceans | year 2 (HMB), in Dutch | theme "Oceanen" WQ1–WQ6: 82 terms (choose/type), 146 test questions at RTTI level R/T1/T2/I, put processes in order, oceans/gyres/Europe on the map, practice test with a grade and countdown to the test. Content in `app/modules/aardrijkskunde/content.py`; maps built with `tools/build_ak_maps.py` |
