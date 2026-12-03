@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 100_000:
+        if n > 600_000:
             raise ApiError(413, "Too large")
         if not n:
             return {}

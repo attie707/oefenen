@@ -1,0 +1,26 @@
+body.m-projekte .top{border-bottom:4px solid #2bb37a}
+.qblock{margin:14px 0}
+.qblock h3{margin:0 0 8px}
+.chips-sel{display:flex;flex-wrap:wrap;gap:8px}
+.chips-sel button{background:#fff;color:var(--ink);border:2px solid var(--line);border-radius:12px;padding:8px 12px;font-size:15px;font-weight:600}
+.chips-sel button.on{border-color:var(--blue);background:#eef3ff}
+.pcard{display:block;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin:10px 0;background:#fff;color:inherit;text-decoration:none}
+.pcard .hd{display:flex;gap:10px;align-items:center}.pcard .em{font-size:34px}.pcard .tt{flex:1}
+.pcard .meta{font-size:13px;color:var(--ink2);margin-top:6px}
+.pcard.top{border:2px solid #2bb37a}
+.status{font-size:12px;font-weight:700;border-radius:8px;padding:2px 8px;background:#e8f7ef;color:#1d7a4e}
+.status.klaar{background:#fff1d6;color:#8a5a00}
+.step{border-left:4px solid #2bb37a;padding:6px 0 6px 12px;margin:10px 0}
+.step .n{font-weight:800;color:#2bb37a}
+.hintbtn{background:none;border:1px dashed var(--line);border-radius:8px;padding:2px 8px;font-size:13px;color:var(--ink2);cursor:pointer;margin-top:4px}
+.hinttext{background:#fff7e0;border-radius:8px;padding:6px 10px;margin-top:6px;font-size:14.5px}
+pre.code{background:#1e2430;color:#e8eefc;border-radius:12px;padding:12px;overflow:auto;font-size:13px;line-height:1.45;white-space:pre}
+pre.wire{background:#f3f6fb;border-radius:12px;padding:10px 12px;white-space:pre-wrap;font-size:14px}
+.mat label{display:flex;gap:8px;align-items:center;font-weight:500;margin:4px 0}
+.mat input{width:auto}
+.log{border-top:1px solid var(--line);padding:10px 0}
+.log img{max-width:100%;border-radius:10px;margin-top:6px}
+.log .when{font-size:12px;color:var(--ink2)}
+textarea.jr{width:100%;min-height:90px;font-size:16px;border:2px solid var(--line);border-radius:12px;padding:10px;font-family:inherit;box-sizing:border-box}
+.why-tag{display:inline-block;background:#eef8f2;border-radius:8px;padding:1px 7px;margin:2px 3px 0 0;font-size:12.5px}
+.badge-done{font-size:44px}
