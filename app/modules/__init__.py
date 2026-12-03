@@ -1,5 +1,5 @@
 """All learning modules. Add a new subject by creating a package here and listing it in ORDER."""
 import importlib
 
-ORDER = ["frans", "nederlands", "taalcompleet", "oekraiens", "topografie", "aardrijkskunde"]
+ORDER = ["frans", "nederlands", "taalcompleet", "oekraiens", "topografie", "aardrijkskunde", "ontdek"]
 MODULES = {k: importlib.import_module(f"modules.{k}") for k in ORDER}
