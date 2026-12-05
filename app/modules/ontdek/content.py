@@ -92,7 +92,7 @@ STELLINGS = [
     ("C", t("'n Plan stap vir stap uitvoer.", "Carry out a plan step by step."), False),
 ]
 
-LIKERT = [("😖", t("Glad nie lekker nie", "Not at all")), ("🙁", t("Nie regtig nie", "Not really")), ("😐", t("So-so", "So-so")),
+LIKERT = [("😖", t("Glad nie lekker nie", "Not at all")), ("🙁", t("Nie regtig nie", "Not really")), ("😐", t("Redelik", "It's alright")),
           ("🙂", t("Lekker", "Fun")), ("😍", t("Baie lekker!", "Love it!"))]
 BELANGRIK = [("1", t("Nie belangrik nie", "Not important")), ("2", t("'n Bietjie", "A little")), ("3", t("Redelik", "Quite")),
              ("4", t("Belangrik", "Important")), ("5", t("Baie belangrik!", "Very important!"))]
