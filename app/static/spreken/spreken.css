@@ -1,0 +1,25 @@
+body.m-spreken .top{border-bottom:4px solid #7c5cff}
+.qcard .q-big{font-size:24px}
+.rec{display:flex;flex-direction:column;align-items:center;gap:10px;margin:14px 0}
+.recbtn{width:96px;height:96px;border-radius:50%;font-size:40px;border:none;background:#e5484d;color:#fff;box-shadow:0 4px 14px rgba(229,72,77,.35);cursor:pointer}
+.recbtn.on{animation:pulse 1.2s infinite;background:#c22f34}
+.recbtn:disabled{opacity:.5}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(229,72,77,.5)}70%{box-shadow:0 0 0 18px rgba(229,72,77,0)}100%{box-shadow:0 0 0 0 rgba(229,72,77,0)}}
+.level{width:220px;height:10px;background:var(--line);border-radius:9px;overflow:hidden}.level i{display:block;height:100%;width:0;background:#2bb37a;transition:width .08s}
+.timer{font-variant-numeric:tabular-nums;color:var(--ink2);font-size:14px}
+.fb{border-radius:14px;padding:12px 14px;margin-top:12px;background:#f6f4ff;border:1px solid #e2dcff}
+.fb h4{margin:10px 0 4px}
+.fb ul{margin:2px 0 0 18px;padding:0}.fb li{margin:3px 0}
+.scorebadge{display:inline-flex;align-items:center;justify-content:center;width:56px;height:56px;border-radius:50%;font-size:24px;font-weight:800;color:#fff;background:#7c5cff;flex:none}
+.scorebadge.hi{background:#2bb37a}.scorebadge.lo{background:#e5484d}
+.transcript{font-style:italic;background:#fff;border-radius:10px;padding:8px 10px;margin-top:6px}
+.uk{color:#8a5a00;background:#fff7e0;border-radius:10px;padding:8px 10px;margin-top:8px;font-size:14.5px}
+.example{background:#eef7ee;border-radius:10px;padding:8px 10px;margin-top:6px}
+.think{font-size:42px;font-weight:800;text-align:center;color:#7c5cff}
+.formal{display:flex;gap:8px;align-items:center;justify-content:center;font-size:14px;color:var(--ink2)}
+.formal input{width:auto}
+.toggle-uk{background:none;border:1px solid var(--line);border-radius:8px;padding:2px 8px;font-size:13px;color:var(--ink2);cursor:pointer}
+.hist{border-bottom:1px solid var(--line);padding:8px 0}
+.form-grid label{display:block;margin:10px 0 2px;font-weight:600}
+.form-grid .ukh{font-weight:400;color:var(--ink2);font-size:13px}
+.form-grid input,.form-grid select{width:100%;font-size:16px}

@@ -86,6 +86,9 @@ grep -q GEMINI_API_KEY /etc/oefenen-tts.env || cat >> /etc/oefenen-tts.env <<'EN
 # Cost brakes: max Gemini sounds per day (default 600), and 0 = only make a sound when someone taps 🔊
 #GEMINI_DAILY_LIMIT=600
 #GEMINI_PREWARM=0
+# Speaking feedback (Spreken A1): max feedback calls per day (default 200), optional model
+#GEMINI_FEEDBACK_LIMIT=200
+#GEMINI_FEEDBACK_MODEL=gemini-3.7-flash
 ENV
 grep -q CF_ACCESS_TEAM /etc/oefenen-tts.env || cat >> /etc/oefenen-tts.env <<'ENV'
 # Optional: log in with Google via Cloudflare Access. Fill in both, then run 'update'.

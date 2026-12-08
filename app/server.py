@@ -348,7 +348,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "Unknown subject")
         me = self.user(con)
         if action == "tts" and method == "GET":
-            res = SPEECH[key].get(qs.get("t", [""])[0]) if key in SPEECH else None
+            text = qs.get("t", [""])[0]
+            # a module may allow extra (personal) sentences for this user, e.g. her own example answers
+            if key in SPEECH and text not in SPEECH[key].allowed and hasattr(mod, "tts_ok") and mod.tts_ok(con, me, text):
+                SPEECH[key].allowed.add(text)
+            res = SPEECH[key].get(text) if key in SPEECH else None
             if not res:
                 raise ApiError(404, "No sound")
             self.send(200, res[0], res[1], {"Cache-Control": "private, max-age=604800"})
