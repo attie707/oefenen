@@ -19,7 +19,7 @@ TITLE = {"en": "House SA admin", "nl": "Huis SA administratie"}
 DESC = {"en": "Tshwane invoice, split Flat/House, payments, spreadsheet and email", "nl": "Tshwane-factuur, verdeling, betalingen, spreadsheet en e-mail"}
 TTS_LANG, TTS_AZURE, TTS_PIPER = None, None, None
 MODE_NAMES = {}
-GET_ACTIONS = ("data", "xlsx", "pdf", "email", "settings")
+GET_ACTIONS = ("data", "xlsx", "pdf", "email", "settings", "mail/status", "invoice/pending")
 DATA_DIR = os.path.join(os.environ.get("DATA_DIR", "/var/lib/oefenen"), "huis")
 PARTS = ("flat", "house")
 
@@ -80,7 +80,7 @@ def rands(x):
 
 
 # ---------- reading the Tshwane invoice ----------
-AMT = r"(-?\d{1,3}(?: \d{3})*\.\d{2})"
+AMT = r"(-?(?:\d{1,3}(?: \d{3})+|\d+)\.\d{2})"   # "1 581.44" or "1581.44" (both Tshwane layouts)
 
 
 def pdf_text(data):
@@ -114,7 +114,7 @@ def parse_invoice(text):
     m = re.search(r"CURRENT ACCOUNT\s+DUE DATE\s+(\d\d/\d\d/\d\d)", text)
     if m:
         inv["due"] = iso(m.group(1))
-    m = re.search(rf"TOTAL LEVY \(B\)\s+{AMT}\s+{AMT}\s+{AMT}", text)
+    m = re.search(rf"(?:TOTAL LEVY|Total Current Levy) \(B\)\s+{AMT}\s+{AMT}\s+{AMT}", text, re.I)
     if m:
         inv["total"] = money(m.group(3))
     m = re.search(r"Meter:\s*\S+\s+Curr\s+(\d+)\s+Prev\s+(\d+)", text)
@@ -433,6 +433,70 @@ def email_for(con, inv_id):
     return {"to": s["agent_email"], "cc": s["cc"], "subject": subject, "body": body.strip()}
 
 
+# ---------- invoice check / save (used by the screen and by the e-mail watcher) ----------
+def check_invoice(con, data):
+    inv, missing = parse_invoice(pdf_text(data))
+    last = con.execute("SELECT meter_curr, people_flat, people_house FROM huis_invoice WHERE date < ? ORDER BY date DESC LIMIT 1",
+                       (inv["date"] or "9999",)).fetchone()
+    s = settings(con)
+    inv["people_flat"] = int(last["people_flat"]) if last else int(s["people_flat"])
+    inv["people_house"] = int(last["people_house"]) if last else int(s["people_house"])
+    warn = []
+    if last and inv["meter_prev"] is not None and last["meter_curr"] is not None and abs(inv["meter_prev"] - last["meter_curr"]) > 0.01:
+        warn.append(f"The previous meter reading on this invoice ({inv['meter_prev']:g}) differs from the last saved reading ({last['meter_curr']:g}).")
+    if inv["date"] and con.execute("SELECT 1 FROM huis_invoice WHERE date=?", (inv["date"],)).fetchone():
+        warn.append("An invoice with this date already exists. Saving will replace it.")
+    if inv["total"] is not None and None not in (inv["rates"], inv["waste"], inv["water"], inv["sanitation"]):
+        if abs(inv["rates"] + inv["waste"] + inv["water"] + inv["sanitation"] - inv["total"]) > 0.05:
+            warn.append("The parts don't add up to the invoice total: please check the amounts.")
+    return inv, missing, warn
+
+
+def keep_upload(data):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    name = f"upload-{int(time.time() * 1000)}.pdf"
+    with open(os.path.join(DATA_DIR, name), "wb") as f:
+        f.write(data)
+    return name
+
+
+def save_invoice(con, b):
+    try:
+        d = iso(b.get("date"))
+        vals = {k: float(b.get(k) or 0) for k in ("waste", "water", "sanitation", "rates", "total", "meter_prev", "meter_curr")}
+        pf, ph = int(b.get("people_flat")), int(b.get("people_house"))
+    except (TypeError, ValueError) as e:
+        raise ApiError(400, f"Please check the values: {e}")
+    if pf < 0 or ph < 0 or pf + ph == 0:
+        raise ApiError(400, "Number of people must be at least 1 in total")
+    pdf = None
+    up = os.path.basename(str(b.get("upload") or ""))
+    if up.startswith("upload-") and os.path.exists(os.path.join(DATA_DIR, up)):
+        pdf = f"tshwane-{d}.pdf"
+        os.replace(os.path.join(DATA_DIR, up), os.path.join(DATA_DIR, pdf))
+    old = con.execute("SELECT id FROM huis_invoice WHERE date=?", (d,)).fetchone()
+    due = iso(b["due"]) if b.get("due") else None
+    if old:
+        con.execute("""UPDATE huis_invoice SET invoice_no=?, due=?, waste=?, water=?, sanitation=?, rates=?, total=?, meter_prev=?, meter_curr=?,
+                       people_flat=?, people_house=?, pdf=COALESCE(?, pdf) WHERE id=?""",
+                    (b.get("invoice_no"), due, *vals.values(), pf, ph, pdf, old["id"]))
+        inv_id = old["id"]
+    else:
+        cur = con.execute("""INSERT INTO huis_invoice(date, invoice_no, due, waste, water, sanitation, rates, total, meter_prev, meter_curr,
+                             people_flat, people_house, opening_flat, opening_house, pdf, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?)""",
+                          (d, b.get("invoice_no"), due, *vals.values(), pf, ph, pdf, int(time.time())))
+        inv_id = cur.lastrowid
+    for f in os.listdir(DATA_DIR):                    # tidy old uploads that were never saved
+        if f.startswith("upload-") and os.path.getmtime(os.path.join(DATA_DIR, f)) < time.time() - 86400:
+            os.remove(os.path.join(DATA_DIR, f))
+    return inv_id
+
+
+def start(get_db):
+    """Called once by the server: starts the e-mail watcher if it is configured."""
+    automail.start(get_db)
+
+
 # ---------- API ----------
 def b64(data_url):
     if not data_url:
@@ -454,7 +518,8 @@ def handle(action, ctx):
                         "flat": sp["flat"], "house": sp["house"], "has_pdf": bool(inv["pdf"]), "opening": not (inv["water"] or inv["waste"])})
         return {"invoices": out[::-1], "ledger": led, "settings": settings(con),
                 "template": os.path.exists(os.path.join(DATA_DIR, "template.xlsx")),
-                "rent": [dict(r) for r in con.execute("SELECT * FROM huis_rent ORDER BY id DESC LIMIT 24")]}
+                "rent": [dict(r) for r in con.execute("SELECT * FROM huis_rent ORDER BY id DESC LIMIT 24")],
+                "pending": json.loads(settings(con).get("pending") or "null"), "mail": automail.flags()}
 
     if action == "settings":
         return settings(con)
@@ -471,58 +536,43 @@ def handle(action, ctx):
 
     if action == "invoice/read":
         data = b64(ctx.body().get("file"))
-        text = pdf_text(data)
-        inv, missing = parse_invoice(text)
-        last = con.execute("SELECT meter_curr, people_flat, people_house FROM huis_invoice WHERE date < ? ORDER BY date DESC LIMIT 1",
-                           (inv["date"] or "9999",)).fetchone()
-        s = settings(con)
-        inv["people_flat"] = int(last["people_flat"]) if last else int(s["people_flat"])
-        inv["people_house"] = int(last["people_house"]) if last else int(s["people_house"])
-        warn = []
-        if last and inv["meter_prev"] is not None and last["meter_curr"] is not None and abs(inv["meter_prev"] - last["meter_curr"]) > 0.01:
-            warn.append(f"The previous meter reading on this invoice ({inv['meter_prev']:g}) differs from the last saved reading ({last['meter_curr']:g}).")
-        if inv["date"] and con.execute("SELECT 1 FROM huis_invoice WHERE date=?", (inv["date"],)).fetchone():
-            warn.append("An invoice with this date already exists. Saving will replace it.")
-        if inv["total"] is not None and None not in (inv["rates"], inv["waste"], inv["water"], inv["sanitation"]):
-            if abs(inv["rates"] + inv["waste"] + inv["water"] + inv["sanitation"] - inv["total"]) > 0.05:
-                warn.append("The parts don't add up to the invoice total: please check the amounts.")
-        tmp = os.path.join(DATA_DIR, f"upload-{int(time.time() * 1000)}.pdf")
-        with open(tmp, "wb") as f:
-            f.write(data)
-        inv["upload"] = os.path.basename(tmp)
+        inv, missing, warn = check_invoice(con, data)
+        inv["upload"] = keep_upload(data)
         return {"invoice": inv, "missing": missing, "warnings": warn, "preview": split(inv) if not missing else None}
 
     if action == "invoice/save":
-        b = ctx.body()
-        try:
-            d = iso(b.get("date"))
-            vals = {k: float(b.get(k) or 0) for k in ("waste", "water", "sanitation", "rates", "total", "meter_prev", "meter_curr")}
-            pf, ph = int(b.get("people_flat")), int(b.get("people_house"))
-        except (TypeError, ValueError) as e:
-            raise ApiError(400, f"Please check the values: {e}")
-        if pf < 0 or ph < 0 or pf + ph == 0:
-            raise ApiError(400, "Number of people must be at least 1 in total")
-        pdf = None
-        up = os.path.basename(str(b.get("upload") or ""))
-        if up.startswith("upload-") and os.path.exists(os.path.join(DATA_DIR, up)):
-            pdf = f"tshwane-{d}.pdf"
-            os.replace(os.path.join(DATA_DIR, up), os.path.join(DATA_DIR, pdf))
-        old = con.execute("SELECT id FROM huis_invoice WHERE date=?", (d,)).fetchone()
-        due = iso(b["due"]) if b.get("due") else None
-        if old:
-            con.execute("""UPDATE huis_invoice SET invoice_no=?, due=?, waste=?, water=?, sanitation=?, rates=?, total=?, meter_prev=?, meter_curr=?,
-                           people_flat=?, people_house=?, pdf=COALESCE(?, pdf) WHERE id=?""",
-                        (b.get("invoice_no"), due, *vals.values(), pf, ph, pdf, old["id"]))
-            inv_id = old["id"]
-        else:
-            cur = con.execute("""INSERT INTO huis_invoice(date, invoice_no, due, waste, water, sanitation, rates, total, meter_prev, meter_curr,
-                                 people_flat, people_house, opening_flat, opening_house, pdf, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?)""",
-                              (d, b.get("invoice_no"), due, *vals.values(), pf, ph, pdf, int(time.time())))
-            inv_id = cur.lastrowid
-        for f in os.listdir(DATA_DIR):                    # tidy old uploads that were never saved
-            if f.startswith("upload-") and os.path.getmtime(os.path.join(DATA_DIR, f)) < time.time() - 86400:
-                os.remove(os.path.join(DATA_DIR, f))
+        inv_id = save_invoice(con, ctx.body())
+        if con.execute("SELECT 1 FROM huis_settings WHERE k='pending'").fetchone():
+            pend = json.loads(settings(con).get("pending") or "{}")
+            if pend.get("date") == con.execute("SELECT date FROM huis_invoice WHERE id=?", (inv_id,)).fetchone()["date"]:
+                con.execute("DELETE FROM huis_settings WHERE k='pending'")
         return {"ok": True, "id": inv_id}
+
+    if action == "invoice/pending":           # invoice from e-mail that needs a human check
+        pend = json.loads(settings(con).get("pending") or "{}")
+        path = os.path.join(DATA_DIR, os.path.basename(pend.get("file") or "x"))
+        if not os.path.exists(path):
+            raise ApiError(404, "No invoice waiting")
+        with open(path, "rb") as f:
+            data = f.read()
+        inv, missing, warn = check_invoice(con, data)
+        inv["upload"] = keep_upload(data)
+        return {"invoice": inv, "missing": missing, "warnings": warn, "preview": split(inv) if not missing else None}
+
+    if action == "mail/status":
+        return automail.status(con)
+
+    if action == "mail/check":
+        if ctx.me["role"] != "admin" and not visible(ctx.me):
+            raise ApiError(403, "No access")
+        return automail.run_once(con, notify_quiet=False)
+
+    if action == "email/draft":
+        inv_id = int(ctx.body().get("id") or 0)
+        if not inv_id:
+            raise ApiError(400, "No invoice")
+        automail.make_draft(con, inv_id)
+        return {"ok": True}
 
     if action == "invoice/delete":
         con.execute("DELETE FROM huis_payment WHERE invoice_id=?", (int(ctx.body().get("id") or 0),))
@@ -634,3 +684,6 @@ def handle(action, ctx):
         return email_for(con, inv_id)
 
     raise ApiError(404, "Unknown")
+
+
+from . import automail  # noqa: E402  (needs the functions above)

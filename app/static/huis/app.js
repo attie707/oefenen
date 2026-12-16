@@ -48,6 +48,9 @@ async function viewHome() {
   const last = d.invoices[0];
   const out = p => d.ledger[p].total;
   app.innerHTML = `<h1>🏠 House SA admin</h1>
+    ${d.pending ? `<div class="card warn" style="margin-bottom:12px"><h3>📬 Tshwane invoice of ${dmy(d.pending.date)} arrived by e-mail</h3>
+      <p class="small">It was not saved automatically because something needs a check:</p><ul class="small">${(d.pending.reasons || []).map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+      <a class="btn" href="#/new/pending">Check and save →</a></div>` : ""}
     <div class="sum-grid">
       <div class="card"><div class="muted small">Outstanding · Flat</div><div class="big ${out("flat") > 0.5 ? "due" : "ok"}">${R(out("flat"))}</div><a href="#/ledger/flat" class="small">details →</a></div>
       <div class="card"><div class="muted small">Outstanding · House</div><div class="big ${out("house") > 0.5 ? "due" : "ok"}">${R(out("house"))}</div><a href="#/ledger/house" class="small">details →</a></div>
@@ -72,7 +75,7 @@ async function viewHome() {
 }
 
 // ---------- new invoice ----------
-async function viewNew() {
+async function viewNew(a) {
   app.innerHTML = `<a href="#/">← Back</a><h1>📄 New Tshwane invoice</h1>
     <div class="card"><p>Choose the PDF of the City of Tshwane invoice.</p><input type="file" accept="application/pdf" id="pdf"><p id="st" class="muted"></p></div><div id="check"></div>`;
   $("#pdf").onchange = async e => {
@@ -84,6 +87,14 @@ async function viewNew() {
       showCheck(r);
     } catch (err) { $("#st").textContent = "❌ " + err.message; }
   };
+  if (a === "pending") {
+    $("#st").textContent = "Loading the invoice that arrived by e-mail…";
+    try {
+      const r = await api("invoice/pending");
+      $("#st").textContent = "📬 This invoice arrived by e-mail. Please check the values below.";
+      showCheck(r);
+    } catch (err) { $("#st").textContent = "❌ " + err.message; }
+  }
 }
 function showCheck(r) {
   const inv = r.invoice;
@@ -214,9 +225,15 @@ async function viewEmail(id) {
       <div class="hdr"><b>Subject:</b> ${esc(m.subject)}</div><pre id="body">${esc(m.body)}</pre></div>
     <h3>Attachments</h3>
     <p>${inv && inv.has_pdf ? `📎 <a href="/api/m/huis/pdf?id=${inv.id}" target="_blank">Tshwane invoice ${dmy(inv.date)} (PDF)</a><br>` : ""}📎 <a href="/api/m/huis/xlsx">Spreadsheet (.xlsx)</a></p>
-    <div class="row"><a class="btn" href="${gmail}" target="_blank">✉️ Open in Gmail</a><button class="secondary" id="cp">📋 Copy text</button></div>
+    <div class="row">${d.mail && d.mail.draft && inv ? `<button id="dr">📥 Put ready draft in Gmail (with attachments)</button>` : ""}<a class="btn ${d.mail && d.mail.draft ? "secondary" : ""}" href="${gmail}" target="_blank">✉️ Open in Gmail</a><button class="secondary" id="cp">📋 Copy text</button></div>
     <p class="small muted">"Open in Gmail" fills in the address, subject and text. Download the two attachments above and add them with the 📎 in Gmail.
-      (Next step: the app puts a ready draft with attachments in your Gmail.)</p>`;
+      ${d.mail && d.mail.draft ? `<br>"Put ready draft in Gmail" places this e-mail with both attachments in your Gmail <b>Drafts</b>: open it there, check it and press Send.` : ""}</p>`;
+  if ($("#dr")) $("#dr").onclick = async () => {
+    $("#dr").disabled = true;
+    try { await api("email/draft", { id: inv.id }); toast("Draft is in Gmail → Drafts ✅"); }
+    catch (err) { toast("❌ " + err.message); }
+    $("#dr").disabled = false;
+  };
   $("#cp").onclick = async () => { await navigator.clipboard.writeText(m.body); toast("Copied ✅"); };
 }
 
@@ -233,7 +250,18 @@ async function viewSettings() {
     <div class="card" style="margin-top:12px"><h3>Import the spreadsheet ${d.template ? "✅" : ""}</h3>
       <p class="small">In Google Sheets: <b>File → Download → Microsoft Excel (.xlsx)</b>. Then choose that file here.
       ${d.template ? "<br><b>Careful:</b> importing again replaces all invoices, payments and rent in the app with what is in the file." : ""}</p>
-      <input type="file" accept=".xlsx" id="xf"><p id="xs" class="muted"></p></div>`;
+      <input type="file" accept=".xlsx" id="xf"><p id="xs" class="muted"></p></div>
+    <div class="card" style="margin-top:12px"><h3>📬 Automatic (Tshwane e-mail)</h3><div id="ms" class="small muted">…</div></div>`;
+  api("mail/status").then(m => {
+    const yes = b => b ? "✅" : "—";
+    $("#ms").innerHTML = `Watch the mailbox for Tshwane invoices: ${yes(m.watch)} · Gmail draft: ${yes(m.draft)} · Telegram message: ${yes(m.notify)}
+      ${m.last_check ? `<br>Last check: ${esc(m.last_check)} (${esc(m.last_result || "")})` : ""}
+      ${m.watch ? `<p><button class="secondary" id="mc">🔄 Check the mailbox now</button></p>` : `<br>Not set up yet (server settings).`}`;
+    if ($("#mc")) $("#mc").onclick = async () => {
+      $("#mc").disabled = true; $("#mc").textContent = "Checking…";
+      try { const r = await api("mail/check", {}); toast(r.message); viewSettings(); } catch (err) { toast("❌ " + err.message); $("#mc").disabled = false; }
+    };
+  });
   $("#sf").onsubmit = async e => { e.preventDefault(); await api("settings/save", Object.fromEntries(new FormData(e.target))); toast("Saved ✅"); };
   $("#xf").onchange = async e => {
     const file = e.target.files[0]; if (!file) return;

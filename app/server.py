@@ -605,6 +605,12 @@ def main():
     print(f"Single sign-on: {'Cloudflare Access (' + sso.TEAM + ')' if sso.ENABLED else 'off'}", flush=True)
     for s in SPEECH.values():
         s.prewarm()
+    for m in MODULES.values():                      # background jobs of modules (e.g. e-mail watcher)
+        if hasattr(m, "start"):
+            try:
+                m.start(db)
+            except Exception as e:
+                print(f"Module {m.KEY} could not start: {e}", flush=True)
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     print(f"Oefenen is running on http://0.0.0.0:{PORT}  (database: {DB_PATH})", flush=True)
     try:

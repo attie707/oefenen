@@ -91,6 +91,13 @@ grep -q GEMINI_API_KEY /etc/oefenen-tts.env || cat >> /etc/oefenen-tts.env <<'EN
 #GEMINI_FEEDBACK_MODEL=gemini-3.7-flash
 # House SA admin: usernames (besides admins) who may see it, comma separated
 #HUIS_USERS=
+# House SA e-mail automation (Gmail app passwords, Home Assistant webhook):
+#HUIS_IMAP_USER=
+#HUIS_IMAP_PASSWORD=
+#HUIS_DRAFT_USER=
+#HUIS_DRAFT_PASSWORD=
+#HUIS_NOTIFY_URL=
+#HUIS_APP_URL=
 ENV
 grep -q CF_ACCESS_TEAM /etc/oefenen-tts.env || cat >> /etc/oefenen-tts.env <<'ENV'
 # Optional: log in with Google via Cloudflare Access. Fill in both, then run 'update'.
