@@ -222,11 +222,11 @@ async function viewEmail(id) {
   const gmail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(m.to)}&cc=${encodeURIComponent(m.cc)}&su=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
   app.innerHTML = `<a href="#/">← Back</a><h1>📧 E-mail to the agent</h1>
     <div class="mailbox"><div class="hdr"><b>To:</b> ${esc(m.to)}</div><div class="hdr"><b>Cc:</b> ${esc(m.cc)}</div>
-      <div class="hdr"><b>Subject:</b> ${esc(m.subject)}</div><pre id="body">${esc(m.body)}</pre></div>
+      <div class="hdr"><b>Subject:</b> ${esc(m.subject)}</div><iframe id="mailview" style="width:100%;border:0;min-height:600px;background:#fff"></iframe></div>
     <h3>Attachments</h3>
     <p>${inv && inv.has_pdf ? `📎 <a href="/api/m/huis/pdf?id=${inv.id}" target="_blank">Tshwane invoice ${dmy(inv.date)} (PDF)</a><br>` : ""}📎 <a href="/api/m/huis/xlsx">Spreadsheet (.xlsx)</a></p>
-    <div class="row">${d.mail && d.mail.draft && inv ? `<button id="dr">📥 Put ready draft in Gmail (with attachments)</button>` : ""}<a class="btn ${d.mail && d.mail.draft ? "secondary" : ""}" href="${gmail}" target="_blank">✉️ Open in Gmail</a><button class="secondary" id="cp">📋 Copy text</button></div>
-    <p class="small muted">"Open in Gmail" fills in the address, subject and text. Download the two attachments above and add them with the 📎 in Gmail.
+    <div class="row">${d.mail && d.mail.draft && inv ? `<button id="dr">📥 Put ready draft in Gmail (with attachments)</button>` : ""}<a class="btn ${d.mail && d.mail.draft ? "secondary" : ""}" href="${gmail}" target="_blank">✉️ Open in Gmail</a><button class="secondary" id="cp">📋 Copy e-mail (with tables)</button></div>
+    <p class="small muted">"Open in Gmail" fills in the address, subject and a plain-text version (without the tables): for the full statement use the draft button or "Copy e-mail" and paste. Download the two attachments above and add them with the 📎 in Gmail.
       ${d.mail && d.mail.draft ? `<br>"Put ready draft in Gmail" places this e-mail with both attachments in your Gmail <b>Drafts</b>: open it there, check it and press Send.` : ""}</p>`;
   if ($("#dr")) $("#dr").onclick = async () => {
     $("#dr").disabled = true;
@@ -234,7 +234,15 @@ async function viewEmail(id) {
     catch (err) { toast("❌ " + err.message); }
     $("#dr").disabled = false;
   };
-  $("#cp").onclick = async () => { await navigator.clipboard.writeText(m.body); toast("Copied ✅"); };
+  const fr = $("#mailview");
+  fr.srcdoc = `<html><body style="margin:8px">${m.html}</body></html>`;
+  fr.onload = () => { fr.style.height = (fr.contentDocument.body.scrollHeight + 30) + "px"; };
+  $("#cp").onclick = async () => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/html": new Blob([m.html], { type: "text/html" }), "text/plain": new Blob([m.body], { type: "text/plain" }) })]);
+      toast("Copied ✅ Paste it into a new Gmail message (Ctrl+V): the tables and colours come along.");
+    } catch (e) { await navigator.clipboard.writeText(m.body); toast("Copied (text only) ✅"); }
+  };
 }
 
 // ---------- settings ----------

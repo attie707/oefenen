@@ -188,6 +188,7 @@ def make_draft(con, inv_id):
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid()
     msg.set_content(e["body"])
+    msg.add_alternative(e["html"], subtype="html")
     if inv and inv["pdf"] and os.path.exists(os.path.join(DATA_DIR, inv["pdf"])):
         with open(os.path.join(DATA_DIR, inv["pdf"]), "rb") as f:
             msg.add_attachment(f.read(), maintype="application", subtype="pdf", filename=f"Tshwane invoice {dmy(inv['date'])}.pdf")

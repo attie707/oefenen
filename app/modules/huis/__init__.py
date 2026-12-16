@@ -501,7 +501,111 @@ def email_for(con, inv_id):
     lines += ["Please let me know if any of these amounts differ from your records.", "", "Kind regards,", s["signature"] or ""]
     body = "\n".join(x for i, x in enumerate(lines) if x != "" or (i and lines[i - 1] != ""))
     subject = f"Municipal account{prop} – {month} (Tshwane invoice {dmy(inv['date'])})"
-    return {"to": s["agent_email"], "cc": s["cc"], "subject": subject, "body": body.strip(), "statement": st}
+    return {"to": s["agent_email"], "cc": s["cc"], "subject": subject, "body": body.strip(), "statement": st,
+            "html": email_html(inv, sp, st, first, s["signature"] or "")}
+
+
+# ---------- the same e-mail as an accountant-style statement (HTML, inline styles for Gmail) ----------
+C = {"navy": "#1d3f91", "navy_lt": "#e8edf8", "line": "#d9dee8", "muted": "#6b7280", "inv": "#fff8e6",
+     "pay": "#e8f5e9", "pay_txt": "#1b7a35", "due": "#c62828", "due_bg": "#fdecea", "ok": "#1b7a35", "ok_bg": "#e8f5e9"}
+
+
+def _r(x, blank_zero=False):
+    if blank_zero and abs(x) < 0.005:
+        return ""
+    return rands(x).replace(" ", "&nbsp;")
+
+
+def email_html(inv, sp, st, first, signature):
+    import html as _h
+    names = {"flat": "Flat", "house": "House"}
+    td = f"padding:7px 10px;border-bottom:1px solid {C['line']};font-size:14px"
+    num = td + ";text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums"
+    th = f"padding:8px 10px;background:{C['navy']};color:#fff;font-size:13px;font-weight:600;text-align:left"
+    thr = th.replace("text-align:left", "text-align:right")
+    tbl = f"border-collapse:collapse;width:100%;max-width:680px;border:1px solid {C['line']};margin:6px 0 18px"
+    h2 = f"font-size:16px;color:{C['navy']};margin:22px 0 4px;border-bottom:2px solid {C['navy']};padding-bottom:4px;max-width:680px"
+
+    def bal_cell(b, extra=""):
+        col = C["due"] if b > 0.005 else C["ok"]
+        txt = _r(b) if b > -0.005 else _r(-b) + "&nbsp;CR"
+        return f'<td style="{num};color:{col};{extra}">{txt}</td>'
+
+    # 1. summary
+    summary = [f'<table style="{tbl}"><tr><th style="{th}">Account</th><th style="{thr}">Due after previous invoice</th>'
+               f'<th style="{thr}">Payments received</th><th style="{thr}">This month</th><th style="{thr}">Balance due</th></tr>']
+    for p in PARTS:
+        x = st[p]
+        paid = x["received_total"] + x["later_total"]
+        b = x["balance"]
+        bg = C["due_bg"] if b > 0.005 else C["ok_bg"]
+        summary.append(f'<tr><td style="{td};font-weight:600">{names[p]}</td><td style="{num}">{_r(x["due_prev"])}</td>'
+                       f'<td style="{num};color:{C["pay_txt"]}">{_r(paid)}</td><td style="{num}">{_r(x["this_month"])}</td>'
+                       f'<td style="{num};background:{bg};font-weight:700;color:{C["due"] if b > 0.005 else C["ok"]}">'
+                       f'{_r(b) if b > -0.005 else _r(-b) + "&nbsp;CR"}</td></tr>')
+    summary.append("</table>")
+
+    # 2. statement per part, with running balance
+    statements = []
+    for p in PARTS:
+        x = st[p]
+        rows = []
+        bal = x["due_prev"]
+        opening = f"Balance after invoice {dmy(x['prev_date'])}" if x["prev_date"] else "Opening balance"
+        rows.append(f'<tr style="background:{C["navy_lt"]}"><td style="{td}">{dmy(x["prev_date"]) if x["prev_date"] else ""}</td>'
+                    f'<td style="{td};font-style:italic">{opening}</td><td style="{num}"></td><td style="{num}"></td>{bal_cell(bal)}</tr>')
+        events = [("pay", r) for r in x["received"]] + [("inv", None)] + [("pay", r) for r in x["later"]]
+        for kind, r in events:
+            if kind == "pay":
+                bal -= r["amount"]
+                rows.append(f'<tr style="background:{C["pay"]}"><td style="{td}">{dmy(r["date"])}</td>'
+                            f'<td style="{td};color:{C["pay_txt"]}">Payment received – thank you</td><td style="{num}"></td>'
+                            f'<td style="{num};color:{C["pay_txt"]};font-weight:600">{_r(r["amount"])}</td>{bal_cell(bal)}</tr>')
+            else:
+                if abs(bal) > 0.005:
+                    word = "Shortfall carried forward" if bal > 0 else "Overpaid, carried forward"
+                    rows.append(f'<tr><td style="{td}"></td><td style="{td};color:{C["due"] if bal > 0 else C["ok"]};font-weight:600">{word}</td>'
+                                f'<td style="{num}"></td><td style="{num}"></td>{bal_cell(bal)}</tr>')
+                bal += x["this_month"]
+                rows.append(f'<tr style="background:{C["inv"]}"><td style="{td}">{dmy(inv["date"])}</td>'
+                            f'<td style="{td}">Tshwane invoice {dmy(inv["date"])} – {names[p]} share</td>'
+                            f'<td style="{num};font-weight:600">{_r(x["this_month"])}</td><td style="{num}"></td>{bal_cell(bal)}</tr>')
+        rows.append(f'<tr><td style="{td};border-top:2px solid {C["navy"]}"></td><td style="{td};border-top:2px solid {C["navy"]};font-weight:700">'
+                    f'{"Balance due to us" if bal > -0.005 else "In credit"}</td><td style="{num};border-top:2px solid {C["navy"]}"></td>'
+                    f'<td style="{num};border-top:2px solid {C["navy"]}"></td>'
+                    f'{bal_cell(bal, "font-weight:700;border-top:2px solid " + C["navy"])}</tr>')
+        statements.append(f'<div style="font-weight:700;margin-top:10px">{names[p]}</div><table style="{tbl}"><tr><th style="{th}">Date</th>'
+                          f'<th style="{th}">Description</th><th style="{thr}">Charged</th><th style="{thr}">Paid</th>'
+                          f'<th style="{thr}">Balance</th></tr>{"".join(rows)}</table>')
+
+    # 3. this month's split
+    kl = (inv["meter_curr"] or 0) - (inv["meter_prev"] or 0)
+    pf, ph = inv["people_flat"], inv["people_house"]
+    items = [("Waste management", "split 50/50", inv["waste"], sp["waste_half"], sp["waste_half"]),
+             ("Water", f"{kl:g} kL (meter {inv['meter_prev']:g} → {inv['meter_curr']:g}), per person", inv["water"], sp["water_flat"], sp["water_house"]),
+             ("Sanitation", "per person", inv["sanitation"], sp["san_flat"], sp["san_house"])]
+    split_rows = "".join(f'<tr><td style="{td}">{a}<div style="font-size:12px;color:{C["muted"]}">{b}</div></td><td style="{num}">{_r(t)}</td>'
+                         f'<td style="{num}">{_r(f)}</td><td style="{num}">{_r(h)}</td></tr>' for a, b, t, f, h in items)
+    if inv["rates"]:
+        split_rows += (f'<tr><td style="{td};color:{C["muted"]}">Property rates<div style="font-size:12px">for the owners\' account, not passed on</div></td>'
+                       f'<td style="{num};color:{C["muted"]}">{_r(inv["rates"])}</td><td style="{num}"></td><td style="{num}"></td></tr>')
+    split_rows += (f'<tr style="background:{C["navy_lt"]}"><td style="{td};font-weight:700">To invoice the tenants</td>'
+                   f'<td style="{num};font-weight:700">{_r(sp["flat"] + sp["house"])}</td><td style="{num};font-weight:700">{_r(sp["flat"])}</td>'
+                   f'<td style="{num};font-weight:700">{_r(sp["house"])}</td></tr>')
+    split_tbl = (f'<table style="{tbl}"><tr><th style="{th}">Item</th><th style="{thr}">Tshwane</th><th style="{thr}">Flat ({pf}&nbsp;p.)</th>'
+                 f'<th style="{thr}">House ({ph}&nbsp;p.)</th></tr>{split_rows}</table>')
+
+    due = f"The municipal account is due on <b>{dmy(inv['due'])}</b>, so we would appreciate payment before then. " if inv.get("due") else ""
+    return f"""<div style="font-family:Arial,Helvetica,sans-serif;color:#1f2937;font-size:14px;line-height:1.45">
+<p>Hi {_h.escape(first)},</p>
+<p>Please find attached the City of Tshwane invoice of {dmy(inv['date'])} and the updated cost breakdown. Below is the statement for the Flat and the House.</p>
+<div style="{h2}">1. Summary</div>{''.join(summary)}
+<div style="{h2}">2. Statement</div>
+<div style="font-size:12px;color:{C['muted']}">Charged = municipal costs for the tenants · Paid = payments received from you · Balance in <span style="color:{C['due']}">red</span> is still due, <span style="color:{C['ok']}">green</span> is paid / in credit (CR).</div>
+{''.join(statements)}
+<div style="{h2}">3. This month: please invoice the tenants</div>{split_tbl}
+<p>{due}Please let me know if any of these amounts differ from your records.</p>
+<p>Kind regards,<br>{_h.escape(signature)}</p></div>"""
 
 
 # ---------- invoice check / save (used by the screen and by the e-mail watcher) ----------
