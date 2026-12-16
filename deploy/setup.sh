@@ -17,7 +17,7 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
 
 # ---- packages ----
 missing=()
-for p in python3 python3-venv git ca-certificates curl; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+for p in python3 python3-venv git ca-certificates curl poppler-utils python3-openpyxl; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 if [ ${#missing[@]} -gt 0 ]; then
   say "Installing ${missing[*]}"
   apt-get update -qq && apt-get install -y -qq "${missing[@]}" >/dev/null
@@ -89,6 +89,8 @@ grep -q GEMINI_API_KEY /etc/oefenen-tts.env || cat >> /etc/oefenen-tts.env <<'EN
 # Speaking feedback (Spreken A1): max feedback calls per day (default 200), optional model
 #GEMINI_FEEDBACK_LIMIT=200
 #GEMINI_FEEDBACK_MODEL=gemini-3.7-flash
+# House SA admin: usernames (besides admins) who may see it, comma separated
+#HUIS_USERS=
 ENV
 grep -q CF_ACCESS_TEAM /etc/oefenen-tts.env || cat >> /etc/oefenen-tts.env <<'ENV'
 # Optional: log in with Google via Cloudflare Access. Fill in both, then run 'update'.

@@ -1,0 +1,544 @@
+"""House SA admin: Tshwane municipal invoice -> split between Flat and House -> payments/outstanding -> spreadsheet + email.
+Private: only admins and the usernames in HUIS_USERS (comma separated, in /etc/oefenen-tts.env) can see it.
+Personal data (addresses, e-mails, invoices) live only in the database / data folder, never in the code."""
+import base64
+import datetime
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+
+from engine import ApiError
+
+KEY = "huis"
+ICON = "🏠"
+TITLE = {"en": "House SA admin", "nl": "Huis SA administratie"}
+DESC = {"en": "Tshwane invoice, split Flat/House, payments, spreadsheet and email", "nl": "Tshwane-factuur, verdeling, betalingen, spreadsheet en e-mail"}
+TTS_LANG, TTS_AZURE, TTS_PIPER = None, None, None
+MODE_NAMES = {}
+GET_ACTIONS = ("data", "xlsx", "pdf", "email", "settings")
+DATA_DIR = os.path.join(os.environ.get("DATA_DIR", "/var/lib/oefenen"), "huis")
+PARTS = ("flat", "house")
+
+
+def visible(user):
+    allowed = {u.strip().lower() for u in os.environ.get("HUIS_USERS", "").split(",") if u.strip()}
+    return user["role"] == "admin" or user["username"].lower() in allowed
+
+
+def phrases():
+    return set()
+
+
+def ensure(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS huis_invoice (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT UNIQUE, invoice_no TEXT,
+                   due TEXT, waste REAL, water REAL, sanitation REAL, rates REAL, total REAL, meter_prev REAL, meter_curr REAL,
+                   people_flat INTEGER, people_house INTEGER, opening_flat REAL, opening_house REAL, pdf TEXT, created INTEGER)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS huis_payment (id INTEGER PRIMARY KEY AUTOINCREMENT, part TEXT, invoice_id INTEGER,
+                   date TEXT, amount REAL, note TEXT, created INTEGER)""")
+    con.execute("CREATE TABLE IF NOT EXISTS huis_rent (id INTEGER PRIMARY KEY AUTOINCREMENT, part TEXT, date TEXT, amount REAL, month INTEGER)")
+    con.execute("CREATE TABLE IF NOT EXISTS huis_settings (k TEXT PRIMARY KEY, v TEXT)")
+    os.makedirs(DATA_DIR, exist_ok=True)
+
+
+DEFAULTS = {"people_flat": "2", "people_house": "3", "agent_name": "", "agent_email": "", "cc": "", "signature": "", "property": ""}
+
+
+def settings(con):
+    s = dict(DEFAULTS)
+    s.update({r["k"]: r["v"] for r in con.execute("SELECT k, v FROM huis_settings")})
+    return s
+
+
+# ---------- dates and money ----------
+def iso(d):
+    """'02/12/26', '02.12.2026', '2026-12-02' -> '2026-12-02'"""
+    d = (d or "").strip()
+    for fmt in ("%d/%m/%y", "%d/%m/%Y", "%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.datetime.strptime(d, fmt).date().isoformat()
+        except ValueError:
+            pass
+    raise ValueError(f"Unknown date: {d}")
+
+
+def dmy(isod):
+    return datetime.date.fromisoformat(isod).strftime("%d.%m.%Y") if isod else ""
+
+
+def money(s):
+    return float(str(s).replace(" ", "").replace(" ", "").replace(",", ""))
+
+
+def rands(x):
+    """R 1 058.50 (South African style)"""
+    s = f"{abs(x):,.2f}".replace(",", " ")
+    return ("-R " if x < -0.004 else "R ") + s
+
+
+# ---------- reading the Tshwane invoice ----------
+AMT = r"(-?\d{1,3}(?: \d{3})*\.\d{2})"
+
+
+def pdf_text(data):
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
+        f.write(data)
+        f.flush()
+        try:
+            out = subprocess.run(["pdftotext", "-layout", f.name, "-"], capture_output=True, timeout=30)
+        except FileNotFoundError:
+            raise ApiError(500, "pdftotext is not installed on the server (apt install poppler-utils)")
+    if out.returncode != 0:
+        raise ApiError(400, "This PDF can't be read.")
+    return out.stdout.decode("utf-8", "replace")
+
+
+def parse_invoice(text):
+    def line_amount(label):
+        m = re.search(rf"^\s*\d\d/\d\d/\d\d\s+{label}\s+{AMT}\s+{AMT}\s+{AMT}\s*$", text, re.M)
+        return money(m.group(3)) if m else None
+    inv = {
+        "invoice_no": (re.search(r"TAX invoice\s*:\s*(\d+)", text) or [None, ""])[1],
+        "date": iso(re.search(r"Issued\s*:\s*(\d\d/\d\d/\d\d)", text).group(1)) if re.search(r"Issued\s*:\s*(\d\d/\d\d/\d\d)", text) else None,
+        "due": None,
+        "rates": line_amount("Property Rates"),
+        "waste": line_amount("Waste Management"),
+        "water": line_amount("Water"),
+        "sanitation": line_amount("Sanitation"),
+        "total": None,
+        "meter_prev": None, "meter_curr": None,
+    }
+    m = re.search(r"CURRENT ACCOUNT\s+DUE DATE\s+(\d\d/\d\d/\d\d)", text)
+    if m:
+        inv["due"] = iso(m.group(1))
+    m = re.search(rf"TOTAL LEVY \(B\)\s+{AMT}\s+{AMT}\s+{AMT}", text)
+    if m:
+        inv["total"] = money(m.group(3))
+    m = re.search(r"Meter:\s*\S+\s+Curr\s+(\d+)\s+Prev\s+(\d+)", text)
+    if m:
+        inv["meter_curr"], inv["meter_prev"] = float(m.group(1)), float(m.group(2))
+    missing = [k for k in ("date", "waste", "water", "sanitation") if inv[k] is None]
+    return inv, missing
+
+
+# ---------- calculation (same as the spreadsheet) ----------
+def split(inv):
+    pf, ph = int(inv["people_flat"]), int(inv["people_house"])
+    n = max(1, pf + ph)
+    waste_half = (inv["waste"] or 0) / 2
+    w_pp, s_pp = (inv["water"] or 0) / n, (inv["sanitation"] or 0) / n
+    flat = waste_half + w_pp * pf + s_pp * pf
+    house = waste_half + w_pp * ph + s_pp * ph
+    return {"waste_half": waste_half, "water_pp": w_pp, "san_pp": s_pp,
+            "water_flat": w_pp * pf, "water_house": w_pp * ph, "san_flat": s_pp * pf, "san_house": s_pp * ph,
+            "flat": flat + (inv.get("opening_flat") or 0), "house": house + (inv.get("opening_house") or 0)}
+
+
+def ledger(con):
+    """Per part: rows (invoice, invoiced, payments, outstanding) and total outstanding."""
+    invs = [dict(r) for r in con.execute("SELECT * FROM huis_invoice ORDER BY date")]
+    pays = [dict(r) for r in con.execute("SELECT * FROM huis_payment ORDER BY date, id")]
+    out = {}
+    for part in PARTS:
+        rows, total = [], 0.0
+        for inv in invs:
+            amount = split(inv)[part]
+            if amount == 0 and not any(p["invoice_id"] == inv["id"] and p["part"] == part for p in pays):
+                continue
+            ps = [p for p in pays if p["invoice_id"] == inv["id"] and p["part"] == part]
+            received = sum(p["amount"] for p in ps)
+            rows.append({"invoice_id": inv["id"], "date": inv["date"], "invoiced": amount, "payments": ps, "received": received,
+                         "outstanding": amount - received})
+            total += amount - received
+        out[part] = {"rows": rows, "total": total}
+    return invs, out
+
+
+def oldest_open(con, part):
+    _, led = ledger(con)
+    for r in led[part]["rows"]:
+        if r["outstanding"] > 0.005:
+            return r["invoice_id"]
+    rows = led[part]["rows"]
+    return rows[-1]["invoice_id"] if rows else None
+
+
+# ---------- import of the existing spreadsheet ----------
+def import_xlsx(con, data):
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    names = {ws.title.strip().lower(): ws for ws in wb.worksheets}
+    ew = next((ws for t, ws in names.items() if "water" in t), None)
+    flat = next((ws for t, ws in names.items() if t.startswith("flat")), None)
+    house = next((ws for t, ws in names.items() if t.startswith("house")), None)
+    rent = next((ws for t, ws in names.items() if "rent" in t), None)
+    if not ew:
+        raise ApiError(400, "Sheet 'Electricity+Water' not found")
+    con.execute("DELETE FROM huis_invoice")
+    con.execute("DELETE FROM huis_payment")
+    con.execute("DELETE FROM huis_rent")
+    ps = settings(con)
+    row_inv = {}
+    opening_meter = ew["E3"].value
+    open_date = iso(str(ew["A3"].value)) if ew["A3"].value else None
+    if open_date:                         # opening line: only the meter reading (+ a possible opening amount for the flat)
+        opening_flat = flat["B5"].value if flat is not None and isinstance(flat["B5"].value, (int, float)) else 0
+        cur = con.execute("""INSERT INTO huis_invoice(date, waste, water, sanitation, rates, meter_curr, people_flat, people_house,
+                             opening_flat, opening_house, created) VALUES(?,0,0,0,0,?,?,?,?,0,?)""",
+                          (open_date, opening_meter, ps["people_flat"], ps["people_house"], opening_flat, int(time.time())))
+        row_inv[3] = cur.lastrowid
+    prev_meter = opening_meter
+    r = 4
+    while ew[f"A{r}"].value:
+        d = iso(str(ew[f"A{r}"].value))
+        cur = con.execute("""INSERT INTO huis_invoice(date, waste, water, sanitation, rates, meter_prev, meter_curr, people_flat, people_house,
+                             opening_flat, opening_house, created) VALUES(?,?,?,?,?,?,?,?,?,0,0,?)""",
+                          (d, ew[f"B{r}"].value or 0, ew[f"G{r}"].value or 0, ew[f"L{r}"].value or 0, ew[f"V{r}"].value or 0,
+                           prev_meter, ew[f"E{r}"].value, ps["people_flat"], ps["people_house"], int(time.time())))
+        row_inv[r] = cur.lastrowid
+        prev_meter = ew[f"E{r}"].value
+        r += 1
+    n_pay = 0
+    for ws, part in ((flat, "flat"), (house, "house")):
+        if ws is None:
+            continue
+        for row in range(5, ws.max_row + 1):
+            ref, rdate, ramt = ws[f"A{row}"].value, ws[f"C{row}"].value, ws[f"D{row}"].value
+            m = re.search(r"!A(\d+)$", str(ref or ""))
+            if not m or not ramt:
+                continue
+            inv_id = row_inv.get(int(m.group(1)))
+            if inv_id:
+                con.execute("INSERT INTO huis_payment(part, invoice_id, date, amount, note, created) VALUES(?,?,?,?,?,?)",
+                            (part, inv_id, iso(str(rdate)) if rdate else None, float(ramt), "imported", int(time.time())))
+                n_pay += 1
+    n_rent = 0
+    if rent is not None:
+        for row in range(3, rent.max_row + 1):
+            d, amt = rent[f"A{row}"].value, rent[f"B{row}"].value
+            if not d or not isinstance(amt, (int, float)):
+                continue
+            part = "flat" if rent[f"C{row}"].value else "house"
+            con.execute("INSERT INTO huis_rent(part, date, amount, month) VALUES(?,?,?,?)",
+                        (part, iso(str(d)), amt, rent[f"C{row}"].value or rent[f"D{row}"].value))
+            n_rent += 1
+    with open(os.path.join(DATA_DIR, "template.xlsx"), "wb") as f:
+        f.write(data)
+    return {"invoices": len(row_inv), "payments": n_pay, "rent": n_rent}
+
+
+# ---------- spreadsheet in the same layout ----------
+def build_xlsx(con):
+    import copy
+    import openpyxl
+    tpl = os.path.join(DATA_DIR, "template.xlsx")
+    if not os.path.exists(tpl):
+        raise ApiError(400, "Import the current spreadsheet first (Settings).")
+    wb = openpyxl.load_workbook(tpl)
+    invs, led = ledger(con)
+    names = {ws.title.strip().lower(): ws for ws in wb.worksheets}
+    ew = next(ws for t, ws in names.items() if "water" in t)
+    ewn = ew.title.replace("'", "''")
+    today = datetime.date.today().strftime("%d.%m.%Y")
+
+    def style_row(ws, src_row, dst_row, cols):
+        for c in cols:
+            ws[f"{c}{dst_row}"]._style = copy.copy(ws[f"{c}{src_row}"]._style)
+
+    def clear(ws, start, cols):
+        for row in range(start, ws.max_row + 1):
+            for c in cols:
+                ws[f"{c}{row}"].value = None
+
+    # sheet 1: Electricity+Water
+    cols = "ABCDEFGHIJKLMNOPQRSTUVW"
+    clear(ew, 3, "ABEFGHLMQRSUVW" + "CINJO")
+    ew["I3"], ew["J3"], ew["N3"], ew["O3"] = "", "", "", ""
+    base = invs[0] if invs and invs[0]["water"] == 0 and invs[0]["waste"] == 0 else None
+    rows_ew = {}
+    r = 3
+    if base:
+        ew["A3"], ew["E3"] = dmy(base["date"]), base["meter_curr"]
+        rows_ew[base["id"]] = 3
+        r = 4
+    last = invs[-1] if invs else None
+    pf, ph = (last["people_flat"], last["people_house"]) if last else (2, 3)
+    ew["I3"] = f"x{pf} ({pf} person)"
+    ew["J3"] = f"x{ph} ({ph} person in the house)"
+    ew["N3"], ew["O3"] = ew["I3"].value, ew["J3"].value
+    for inv in invs:
+        if base and inv["id"] == base["id"]:
+            continue
+        if r > 4:
+            style_row(ew, 4, r, cols)
+        n = inv["people_flat"] + inv["people_house"]
+        ew[f"A{r}"] = dmy(inv["date"])
+        ew[f"B{r}"] = inv["waste"]
+        ew[f"C{r}"] = f"=B{r}/2"
+        ew[f"E{r}"] = inv["meter_curr"]
+        ew[f"F{r}"] = f"=E{r}-E{r - 1}"
+        ew[f"G{r}"] = inv["water"]
+        ew[f"H{r}"] = f"=G{r}/{n}"
+        ew[f"I{r}"] = f"=H{r}*{inv['people_flat']}"
+        ew[f"J{r}"] = f"=H{r}*{inv['people_house']}"
+        ew[f"L{r}"] = inv["sanitation"]
+        ew[f"M{r}"] = f"=L{r}/{n}"
+        ew[f"N{r}"] = f"=M{r}*{inv['people_flat']}"
+        ew[f"O{r}"] = f"=M{r}*{inv['people_house']}"
+        ew[f"Q{r}"] = f"=A{r}"
+        ew[f"R{r}"] = f"=C{r}+I{r}+N{r}"
+        ew[f"S{r}"] = f"=C{r}+J{r}+O{r}"
+        ew[f"U{r}"] = f"=R{r}+S{r}"
+        ew[f"V{r}"] = inv["rates"]
+        ew[f"W{r}"] = f"=U{r}+V{r}"
+        rows_ew[inv["id"]] = r
+        r += 1
+
+    # sheets 2 and 3: Flat / House outstanding
+    for part, prefix, col in (("flat", "flat", "R"), ("house", "house", "S")):
+        ws = next((w for t, w in names.items() if t.startswith(prefix)), None)
+        if ws is None:
+            continue
+        ws["A1"] = f"Outstanding on {today}"
+        first = 5
+        clear(ws, first, "ABCDEF")
+        r = first
+        for row in led[part]["rows"]:
+            if r > first + 1:
+                style_row(ws, first + 1, r, "ABCDE")
+            ewr = rows_ew[row["invoice_id"]]
+            ws[f"A{r}"] = f"='{ewn}'!A{ewr}"
+            inv = next(i for i in invs if i["id"] == row["invoice_id"])
+            opening = inv["opening_" + part]
+            ws[f"B{r}"] = opening if ewr == 3 else f"='{ewn}'!{col}{ewr}"
+            if row["payments"]:
+                ws[f"C{r}"] = dmy(row["payments"][-1]["date"])
+                amounts = [p["amount"] for p in row["payments"]]
+                ws[f"D{r}"] = amounts[0] if len(amounts) == 1 else "=" + "+".join(f"{a:g}" for a in amounts)
+            ws[f"E{r}"] = f"=B{r}-D{r}"
+            r += 1
+        total_row = r + 1
+        style_row(ws, first, total_row, "ABCDE")
+        ws[f"E{total_row}"] = f"=SUM(E{first}:E{r})"
+        ws[f"F{total_row}"] = "Total Outstanding"
+
+    # sheet 4: Rent Received
+    rent = next((w for t, w in names.items() if "rent" in t), None)
+    if rent is not None:
+        clear(rent, 4, "ABCD")
+        for c in "ABCD":
+            rent[f"{c}3"].value = None
+        r = 3
+        for x in con.execute("SELECT * FROM huis_rent ORDER BY id"):
+            if r > 3:
+                style_row(rent, 3, r, "ABCD")
+            rent[f"A{r}"] = dmy(x["date"])
+            rent[f"B{r}"] = x["amount"]
+            rent[f"{'C' if x['part'] == 'flat' else 'D'}{r}"] = x["month"]
+            r += 1
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+# ---------- email ----------
+def email_for(con, inv_id):
+    s = settings(con)
+    inv = dict(con.execute("SELECT * FROM huis_invoice WHERE id=?", (inv_id,)).fetchone())
+    sp = split(inv)
+    _, led = ledger(con)
+    month = datetime.date.fromisoformat(inv["date"]).strftime("%B %Y")
+    first = (s["agent_name"] or "").split(" ")[0] or "there"
+    kl = (inv["meter_curr"] or 0) - (inv["meter_prev"] or 0)
+    prop = f" {s['property']}" if s["property"] else ""
+    lines = [
+        f"Hi {first},", "",
+        f"Please find attached the City of Tshwane invoice of {dmy(inv['date'])} and the updated cost breakdown.", "",
+        "Amounts to invoice the tenants:",
+        f"• Flat ({inv['people_flat']} persons): {rands(sp['flat'])}",
+        f"• House ({inv['people_house']} persons): {rands(sp['house'])}", "",
+        "Breakdown:",
+        f"• Waste management {rands(inv['waste'])}: split 50/50 ({rands(sp['waste_half'])} each)",
+        f"• Water {rands(inv['water'])} ({kl:g} kL, meter {inv['meter_prev']:g} → {inv['meter_curr']:g}): "
+        f"{rands(sp['water_pp'])} per person",
+        f"• Sanitation {rands(inv['sanitation'])}: {rands(sp['san_pp'])} per person",
+        f"• Property rates {rands(inv['rates'])} are for our account." if inv["rates"] else "", "",
+        f"Outstanding as at {datetime.date.today().strftime('%d.%m.%Y')}: Flat {rands(led['flat']['total'])}, House {rands(led['house']['total'])}.",
+    ]
+    if inv["due"]:
+        lines.append(f"The municipal account is due on {dmy(inv['due'])}.")
+    lines += ["", "Kind regards,", s["signature"] or ""]
+    body = "\n".join(x for i, x in enumerate(lines) if x != "" or (i and lines[i - 1] != ""))
+    subject = f"Municipal account{prop} – {month} (Tshwane invoice {dmy(inv['date'])})"
+    return {"to": s["agent_email"], "cc": s["cc"], "subject": subject, "body": body.strip()}
+
+
+# ---------- API ----------
+def b64(data_url):
+    if not data_url:
+        raise ApiError(400, "No file")
+    return base64.b64decode(data_url.split(",", 1)[-1])
+
+
+def handle(action, ctx):
+    con = ctx.con
+    ensure(con)
+
+    if action == "home" or action == "data":
+        invs, led = ledger(con)
+        out = []
+        for inv in invs:
+            sp = split(inv)
+            out.append({**{k: inv[k] for k in ("id", "date", "invoice_no", "due", "waste", "water", "sanitation", "rates", "total",
+                                                 "meter_prev", "meter_curr", "people_flat", "people_house")},
+                        "flat": sp["flat"], "house": sp["house"], "has_pdf": bool(inv["pdf"]), "opening": not (inv["water"] or inv["waste"])})
+        return {"invoices": out[::-1], "ledger": led, "settings": settings(con),
+                "template": os.path.exists(os.path.join(DATA_DIR, "template.xlsx")),
+                "rent": [dict(r) for r in con.execute("SELECT * FROM huis_rent ORDER BY id DESC LIMIT 24")]}
+
+    if action == "settings":
+        return settings(con)
+
+    if action == "settings/save":
+        b = ctx.body()
+        for k in DEFAULTS:
+            if k in b:
+                con.execute("INSERT OR REPLACE INTO huis_settings(k, v) VALUES(?,?)", (k, str(b[k]).strip()[:300]))
+        return {"ok": True}
+
+    if action == "import":
+        return import_xlsx(con, b64(ctx.body().get("file")))
+
+    if action == "invoice/read":
+        data = b64(ctx.body().get("file"))
+        text = pdf_text(data)
+        inv, missing = parse_invoice(text)
+        last = con.execute("SELECT meter_curr, people_flat, people_house FROM huis_invoice WHERE date < ? ORDER BY date DESC LIMIT 1",
+                           (inv["date"] or "9999",)).fetchone()
+        s = settings(con)
+        inv["people_flat"] = int(last["people_flat"]) if last else int(s["people_flat"])
+        inv["people_house"] = int(last["people_house"]) if last else int(s["people_house"])
+        warn = []
+        if last and inv["meter_prev"] is not None and last["meter_curr"] is not None and abs(inv["meter_prev"] - last["meter_curr"]) > 0.01:
+            warn.append(f"The previous meter reading on this invoice ({inv['meter_prev']:g}) differs from the last saved reading ({last['meter_curr']:g}).")
+        if inv["date"] and con.execute("SELECT 1 FROM huis_invoice WHERE date=?", (inv["date"],)).fetchone():
+            warn.append("An invoice with this date already exists. Saving will replace it.")
+        if inv["total"] is not None and None not in (inv["rates"], inv["waste"], inv["water"], inv["sanitation"]):
+            if abs(inv["rates"] + inv["waste"] + inv["water"] + inv["sanitation"] - inv["total"]) > 0.05:
+                warn.append("The parts don't add up to the invoice total: please check the amounts.")
+        tmp = os.path.join(DATA_DIR, f"upload-{int(time.time() * 1000)}.pdf")
+        with open(tmp, "wb") as f:
+            f.write(data)
+        inv["upload"] = os.path.basename(tmp)
+        return {"invoice": inv, "missing": missing, "warnings": warn, "preview": split(inv) if not missing else None}
+
+    if action == "invoice/save":
+        b = ctx.body()
+        try:
+            d = iso(b.get("date"))
+            vals = {k: float(b.get(k) or 0) for k in ("waste", "water", "sanitation", "rates", "total", "meter_prev", "meter_curr")}
+            pf, ph = int(b.get("people_flat")), int(b.get("people_house"))
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, f"Please check the values: {e}")
+        if pf < 0 or ph < 0 or pf + ph == 0:
+            raise ApiError(400, "Number of people must be at least 1 in total")
+        pdf = None
+        up = os.path.basename(str(b.get("upload") or ""))
+        if up.startswith("upload-") and os.path.exists(os.path.join(DATA_DIR, up)):
+            pdf = f"tshwane-{d}.pdf"
+            os.replace(os.path.join(DATA_DIR, up), os.path.join(DATA_DIR, pdf))
+        old = con.execute("SELECT id FROM huis_invoice WHERE date=?", (d,)).fetchone()
+        due = iso(b["due"]) if b.get("due") else None
+        if old:
+            con.execute("""UPDATE huis_invoice SET invoice_no=?, due=?, waste=?, water=?, sanitation=?, rates=?, total=?, meter_prev=?, meter_curr=?,
+                           people_flat=?, people_house=?, pdf=COALESCE(?, pdf) WHERE id=?""",
+                        (b.get("invoice_no"), due, *vals.values(), pf, ph, pdf, old["id"]))
+            inv_id = old["id"]
+        else:
+            cur = con.execute("""INSERT INTO huis_invoice(date, invoice_no, due, waste, water, sanitation, rates, total, meter_prev, meter_curr,
+                                 people_flat, people_house, opening_flat, opening_house, pdf, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?)""",
+                              (d, b.get("invoice_no"), due, *vals.values(), pf, ph, pdf, int(time.time())))
+            inv_id = cur.lastrowid
+        for f in os.listdir(DATA_DIR):                    # tidy old uploads that were never saved
+            if f.startswith("upload-") and os.path.getmtime(os.path.join(DATA_DIR, f)) < time.time() - 86400:
+                os.remove(os.path.join(DATA_DIR, f))
+        return {"ok": True, "id": inv_id}
+
+    if action == "invoice/delete":
+        con.execute("DELETE FROM huis_payment WHERE invoice_id=?", (int(ctx.body().get("id") or 0),))
+        con.execute("DELETE FROM huis_invoice WHERE id=?", (int(ctx.body().get("id") or 0),))
+        return {"ok": True}
+
+    if action == "payment/add":
+        b = ctx.body()
+        part = b.get("part")
+        if part not in PARTS:
+            raise ApiError(400, "Flat or House?")
+        try:
+            amount, d = float(b.get("amount")), iso(b.get("date"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Please check the date and amount")
+        inv_id = int(b.get("invoice_id") or 0) or oldest_open(con, part)
+        if not inv_id:
+            raise ApiError(400, "There is no invoice yet")
+        con.execute("INSERT INTO huis_payment(part, invoice_id, date, amount, note, created) VALUES(?,?,?,?,?,?)",
+                    (part, inv_id, d, amount, (b.get("note") or "")[:200], int(time.time())))
+        return {"ok": True}
+
+    if action == "payment/delete":
+        con.execute("DELETE FROM huis_payment WHERE id=?", (int(ctx.body().get("id") or 0),))
+        return {"ok": True}
+
+    if action == "rent/add":
+        b = ctx.body()
+        if b.get("part") not in PARTS:
+            raise ApiError(400, "Flat or House?")
+        try:
+            d, amt = iso(b.get("date")), float(b.get("amount"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Please check the date and amount")
+        last = con.execute("SELECT MAX(month) m FROM huis_rent WHERE part=?", (b["part"],)).fetchone()["m"] or 0
+        con.execute("INSERT INTO huis_rent(part, date, amount, month) VALUES(?,?,?,?)", (b["part"], d, amt, int(b.get("month") or last + 1)))
+        return {"ok": True}
+
+    if action == "rent/date":
+        b = ctx.body()
+        try:
+            con.execute("UPDATE huis_rent SET date=? WHERE id=?", (iso(b.get("date")), int(b.get("id") or 0)))
+        except ValueError:
+            raise ApiError(400, "Please check the date")
+        return {"ok": True}
+
+    if action == "rent/delete":
+        con.execute("DELETE FROM huis_rent WHERE id=?", (int(ctx.body().get("id") or 0),))
+        return {"ok": True}
+
+    if action == "xlsx":
+        data = build_xlsx(con)
+        name = f"Renting_House_{datetime.date.today().year}.xlsx"
+        ctx.h.send(200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   {"Content-Disposition": f'attachment; filename="{name}"'})
+        return None
+
+    if action == "pdf":
+        inv = con.execute("SELECT date, pdf FROM huis_invoice WHERE id=?", (int(ctx.qs.get("id", ["0"])[0] or 0),)).fetchone()
+        if not inv or not inv["pdf"]:
+            raise ApiError(404, "No PDF")
+        with open(os.path.join(DATA_DIR, os.path.basename(inv["pdf"])), "rb") as f:
+            data = f.read()
+        ctx.h.send(200, data, "application/pdf", {"Content-Disposition": f'inline; filename="Tshwane-{dmy(inv["date"])}.pdf"'})
+        return None
+
+    if action == "email":
+        inv_id = int(ctx.qs.get("id", ["0"])[0] or 0)
+        if not inv_id:
+            r = con.execute("SELECT id FROM huis_invoice ORDER BY date DESC LIMIT 1").fetchone()
+            inv_id = r["id"] if r else 0
+        if not inv_id:
+            raise ApiError(404, "No invoice")
+        return email_for(con, inv_id)
+
+    raise ApiError(404, "Unknown")

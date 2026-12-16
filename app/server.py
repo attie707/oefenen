@@ -186,6 +186,12 @@ class Ctx:
         return self.h.target_user(self.con, self.me, self.qs)
 
 
+def module_visible(mod, user):
+    """Private subjects (e.g. house admin) define visible(user); others are visible to everybody."""
+    check = getattr(mod, "visible", None)
+    return True if check is None else bool(user) and bool(check(user))
+
+
 MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
         ".json": "application/json", ".ico": "image/x-icon"}
@@ -347,6 +353,8 @@ class Handler(BaseHTTPRequestHandler):
         if not mod:
             raise ApiError(404, "Unknown subject")
         me = self.user(con)
+        if not module_visible(mod, me):
+            raise ApiError(403, "Not allowed")
         if action == "tts" and method == "GET":
             text = qs.get("t", [""])[0]
             # a module may allow extra (personal) sentences for this user, e.g. her own example answers
@@ -389,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
         return {"setup_needed": setup, "pw_min": PW_MIN, "user": self.me_json(u) if u else None,
                 "sso": {"enabled": sso.ENABLED, "unlinked_email": None if u else getattr(self, "sso_email", None)},
                 "modules": [{"key": k, "icon": m.ICON, "title": m.TITLE, "desc": m.DESC, "tts": SPEECH[k].engine if k in SPEECH else None}
-                            for k, m in MODULES.items()]}
+                            for k, m in MODULES.items() if module_visible(m, u)]}
 
     def api_post_setup(self, con, qs):
         if con.execute("SELECT COUNT(*) FROM users").fetchone()[0]:

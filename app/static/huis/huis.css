@@ -1,0 +1,19 @@
+body.m-huis .top{border-bottom:4px solid #c9893a}
+.sum-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.sum-grid .card .big{font-size:30px;font-weight:800}
+.big.due{color:#c22f34}.big.ok{color:#1d7a4e}
+table.t{width:100%;border-collapse:collapse;font-size:14.5px}
+table.t th,table.t td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+table.t th:first-child,table.t td:first-child{text-align:left}
+table.t td.l,table.t th.l{text-align:left}
+table.t tr.total td{font-weight:800;border-top:2px solid var(--ink)}
+.neg{color:#1d7a4e}.pos{color:#c22f34}
+.check-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.check-grid label{font-weight:600;font-size:14px}
+.check-grid input{width:100%;font-size:16px}
+.warn{background:#fff4e0;border-left:4px solid #e0a030;border-radius:8px;padding:8px 12px;margin:8px 0}
+.mailbox{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px}
+.mailbox .hdr{font-size:14px;color:var(--ink2);margin-bottom:4px}
+.mailbox pre{white-space:pre-wrap;font-family:inherit;font-size:15px;margin:8px 0 0}
+.linkbtn{background:none;border:none;color:var(--blue);cursor:pointer;padding:0 4px;font-size:13px}
+.tablewrap{overflow-x:auto}
