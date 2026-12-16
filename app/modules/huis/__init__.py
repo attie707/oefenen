@@ -402,35 +402,106 @@ def build_xlsx(con):
 
 
 # ---------- email ----------
+def statement(con, inv_id):
+    """Per part, for the e-mail: what was due after the previous invoice, what came in since then,
+    the shortfall (or credit), this month's amount and the balance now due."""
+    invs = [dict(r) for r in con.execute("SELECT * FROM huis_invoice ORDER BY date")]
+    pays = [dict(r) for r in con.execute("SELECT * FROM huis_payment ORDER BY date, id")]
+    idx = next(i for i, v in enumerate(invs) if v["id"] == inv_id)
+    inv = invs[idx]
+    prev = invs[idx - 1] if idx > 0 else None
+    nxt = invs[idx + 1]["date"] if idx + 1 < len(invs) else "9999-12-31"
+    cut = prev["date"] if prev else "0000-00-00"
+    out = {}
+    for part in PARTS:
+        before = sum(split(v)[part] for v in invs[:idx])
+        paid_before = sum(p["amount"] for p in pays if p["part"] == part and p["date"] <= cut)
+        def by_day(lo, hi):                           # one line per day (a split payment counts once)
+            res = []
+            for p in pays:
+                if p["part"] == part and lo < p["date"] <= hi:
+                    if res and res[-1]["date"] == p["date"]:
+                        res[-1]["amount"] += p["amount"]
+                    else:
+                        res.append({"date": p["date"], "amount": p["amount"]})
+            return res
+        received = by_day(cut, inv["date"])            # up to this invoice: pays the previous month(s)
+        later = by_day(inv["date"], nxt[:10] if nxt < "9999" else "9999-12-31")   # after it: towards this month
+        if nxt < "9999":
+            later = [r for r in later if r["date"] < nxt]
+        due_prev = before - paid_before
+        got = sum(r["amount"] for r in received)
+        short = due_prev - got
+        now = split(inv)[part]
+        already = sum(r["amount"] for r in later)
+        out[part] = {"prev_date": prev["date"] if prev else None, "due_prev": due_prev, "received": received,
+                     "received_total": got, "shortfall": short, "this_month": now, "later": later,
+                     "later_total": already, "balance": short + now - already}
+    return out
+
+
 def email_for(con, inv_id):
     s = settings(con)
     inv = dict(con.execute("SELECT * FROM huis_invoice WHERE id=?", (inv_id,)).fetchone())
     sp = split(inv)
-    _, led = ledger(con)
+    st = statement(con, inv_id)
     month = datetime.date.fromisoformat(inv["date"]).strftime("%B %Y")
     first = (s["agent_name"] or "").split(" ")[0] or "there"
     kl = (inv["meter_curr"] or 0) - (inv["meter_prev"] or 0)
     prop = f" {s['property']}" if s["property"] else ""
-    lines = [
-        f"Hi {first},", "",
-        f"Please find attached the City of Tshwane invoice of {dmy(inv['date'])} and the updated cost breakdown.", "",
-        "Amounts to invoice the tenants:",
-        f"• Flat ({inv['people_flat']} persons): {rands(sp['flat'])}",
-        f"• House ({inv['people_house']} persons): {rands(sp['house'])}", "",
-        "Breakdown:",
-        f"• Waste management {rands(inv['waste'])}: split 50/50 ({rands(sp['waste_half'])} each)",
-        f"• Water {rands(inv['water'])} ({kl:g} kL, meter {inv['meter_prev']:g} → {inv['meter_curr']:g}): "
-        f"{rands(sp['water_pp'])} per person",
-        f"• Sanitation {rands(inv['sanitation'])}: {rands(sp['san_pp'])} per person",
-        f"• Property rates {rands(inv['rates'])} are for our account." if inv["rates"] else "", "",
-        f"Outstanding as at {datetime.date.today().strftime('%d.%m.%Y')}: Flat {rands(led['flat']['total'])}, House {rands(led['house']['total'])}.",
-    ]
+    names = {"flat": "Flat", "house": "House"}
+    people = {"flat": inv["people_flat"], "house": inv["people_house"]}
+
+    def status(x):
+        if x > 0.005:
+            return f"Shortfall: {rands(x)} still outstanding"
+        if x < -0.005:
+            return f"Paid in full, with {rands(-x)} overpaid (taken off the balance below)"
+        return "Paid in full ✔"
+
+    lines = [f"Hi {first},", "",
+             f"Please find attached the City of Tshwane invoice of {dmy(inv['date'])} and the updated cost breakdown.", ""]
+    if any(st[p]["prev_date"] for p in PARTS):
+        lines += ["1. PAYMENTS RECEIVED – thank you", ""]
+        for p in PARTS:
+            x = st[p]
+            if not x["prev_date"] or (abs(x["due_prev"]) < 0.005 and not x["received"]):
+                continue
+            rec = ", ".join(f"{rands(r['amount'])} on {dmy(r['date'])}" for r in x["received"]) or "nothing received yet"
+            lines += [f"{names[p]}:",
+                      f"• Due after the previous invoice ({dmy(x['prev_date'])}): {rands(x['due_prev'])}",
+                      f"• Received: {rec}" + (f" (total {rands(x['received_total'])})" if len(x["received"]) > 1 else ""),
+                      f"• {status(x['shortfall'])}", ""]
+    lines += [f"2. THIS MONTH – please invoice the tenants (Tshwane invoice {dmy(inv['date'])}):",
+              *[f"• {names[p]} ({people[p]} persons): {rands(sp[p])}" for p in PARTS], "",
+              "Breakdown:",
+              f"• Waste management {rands(inv['waste'])}: split 50/50 ({rands(sp['waste_half'])} each)",
+              f"• Water {rands(inv['water'])} ({kl:g} kL, meter {inv['meter_prev']:g} → {inv['meter_curr']:g}): {rands(sp['water_pp'])} per person",
+              f"• Sanitation {rands(inv['sanitation'])}: {rands(sp['san_pp'])} per person",
+              f"• Property rates {rands(inv['rates'])} are for our account." if inv["rates"] else "", "",
+              "3. BALANCE NOW DUE TO US:"]
+    for p in PARTS:
+        x = st[p]
+        parts = []
+        if x["shortfall"] > 0.005:
+            parts.append(f"{rands(x['shortfall'])} shortfall")
+        if parts or x["shortfall"] < -0.005 or x["later"]:
+            parts.append(f"{rands(x['this_month'])} this month")
+        if x["shortfall"] < -0.005:
+            parts.append(f"less {rands(-x['shortfall'])} overpaid")
+        for r in x["later"]:
+            parts.append(f"less {rands(r['amount'])} received on {dmy(r['date'])}")
+        extra = f" ({' + '.join(parts)})".replace("+ less", "less") if len(parts) > 1 else ""
+        bal = x["balance"]
+        label = f"{rands(bal)}" if bal > -0.005 else f"nothing – {rands(-bal)} in credit"
+        lines.append(f"• {names[p]}: {label}{extra}")
+    lines.append("")
     if inv["due"]:
-        lines.append(f"The municipal account is due on {dmy(inv['due'])}.")
-    lines += ["", "Kind regards,", s["signature"] or ""]
+        lines.append(f"The municipal account is due on {dmy(inv['due'])}, so we would appreciate payment before then.")
+    lines += ["Please let me know if any of these amounts differ from your records.", "", "Kind regards,", s["signature"] or ""]
     body = "\n".join(x for i, x in enumerate(lines) if x != "" or (i and lines[i - 1] != ""))
     subject = f"Municipal account{prop} – {month} (Tshwane invoice {dmy(inv['date'])})"
-    return {"to": s["agent_email"], "cc": s["cc"], "subject": subject, "body": body.strip()}
+    return {"to": s["agent_email"], "cc": s["cc"], "subject": subject, "body": body.strip(), "statement": st}
 
 
 # ---------- invoice check / save (used by the screen and by the e-mail watcher) ----------
