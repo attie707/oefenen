@@ -166,6 +166,63 @@ def oldest_open(con, part):
     return rows[-1]["invoice_id"] if rows else None
 
 
+def allocate(con, part, date, amount, note):
+    """Spread a payment over the open invoices of this part, oldest first. The last invoice takes any remainder."""
+    _, led = ledger(con)
+    rows = led[part]["rows"]
+    if not rows:
+        raise ApiError(400, "There is no invoice yet")
+    # What is really still open: the total outstanding, taken from the newest invoices backwards
+    # (small over- and underpayments on old months cancel each other out).
+    remaining, really_open = led[part]["total"], []
+    for r in reversed(rows):
+        if remaining <= 0.005:
+            break
+        take = min(max(r["outstanding"], 0), remaining)
+        if take > 0.005:
+            really_open.insert(0, (r["invoice_id"], round(take, 2)))
+            remaining -= take
+    left, made = round(amount, 2), []
+    for i, (inv_id, open_amt) in enumerate(really_open):
+        if left <= 0.005:
+            break
+        take = left if i == len(really_open) - 1 else min(left, open_amt)
+        made.append((inv_id, take))
+        left = round(left - take, 2)
+    if left > 0.005:                       # nothing open (or overpaid): put the rest on the latest invoice
+        made.append((rows[-1]["invoice_id"], left))
+    for inv_id, amt in made:
+        con.execute("INSERT INTO huis_payment(part, invoice_id, date, amount, note, created) VALUES(?,?,?,?,?,?)",
+                    (part, inv_id, date, amt, note, int(time.time())))
+    return made
+
+
+# ---------- bank statement (Capitec PDF): only incoming payments ----------
+STMT_AMT = r"-?\d{1,3}(?: \d{3})*\.\d{2}"
+
+
+def parse_statement(text):
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"^\s*(\d\d/\d\d/\d{4})\s+(.+?)\s{2,}", line)
+        if not m:
+            continue
+        desc = m.group(2).strip()
+        amounts = re.findall(rf"(?<![\d.])({STMT_AMT})\*?(?![\d.])", line[m.end():])
+        if len(amounts) < 2:
+            continue
+        first = amounts[0]
+        if first.startswith("-") or "payment received" not in desc.lower():
+            continue
+        amount = money(first)
+        low = desc.lower()
+        kind = "rent" if "rent" in low else "wl" if any(k in low for k in ("w&l", "w & l", "water", "usage", "lights", "municipal")) else ""
+        part = "flat" if "flat" in low else "house" if any(k in low for k in ("house", "main")) else ""
+        clean = re.sub(r"^payment received:\s*", "", desc, flags=re.I)
+        out.append({"date": iso(m.group(1)), "desc": clean, "amount": amount, "kind": kind, "part": part})
+    return out
+
+
 # ---------- import of the existing spreadsheet ----------
 def import_xlsx(con, data):
     import openpyxl
@@ -481,12 +538,47 @@ def handle(action, ctx):
             amount, d = float(b.get("amount")), iso(b.get("date"))
         except (TypeError, ValueError):
             raise ApiError(400, "Please check the date and amount")
+        if str(b.get("invoice_id") or "auto") == "auto":
+            allocate(con, part, d, amount, (b.get("note") or "")[:200])
+            return {"ok": True}
         inv_id = int(b.get("invoice_id") or 0) or oldest_open(con, part)
         if not inv_id:
             raise ApiError(400, "There is no invoice yet")
         con.execute("INSERT INTO huis_payment(part, invoice_id, date, amount, note, created) VALUES(?,?,?,?,?,?)",
                     (part, inv_id, d, amount, (b.get("note") or "")[:200], int(time.time())))
         return {"ok": True}
+
+    if action == "bank/read":
+        data = b64(ctx.body().get("file"))
+        rows = parse_statement(pdf_text(data))          # the statement itself is NOT stored
+        for r in rows:
+            if r["kind"] == "rent":
+                dup = con.execute("SELECT 1 FROM huis_rent WHERE date=? AND ABS(amount-?)<0.01", (r["date"], r["amount"])).fetchone()
+            else:
+                dup = con.execute("SELECT 1 FROM huis_payment WHERE date=? GROUP BY part, date HAVING ABS(SUM(amount)-?)<0.01",
+                                  (r["date"], r["amount"])).fetchone()
+            r["duplicate"] = bool(dup)
+            r["use"] = bool(r["kind"] and r["part"] and not dup)
+        return {"rows": rows}
+
+    if action == "bank/save":
+        made = {"payments": 0, "rent": 0}
+        for r in ctx.body().get("rows") or []:
+            if not r.get("use") or r.get("part") not in PARTS or r.get("kind") not in ("wl", "rent"):
+                continue
+            try:
+                d, amt = iso(r.get("date")), float(r.get("amount"))
+            except (TypeError, ValueError):
+                continue
+            note = ("bank: " + str(r.get("desc") or ""))[:200]
+            if r["kind"] == "wl":
+                allocate(con, r["part"], d, amt, note)
+                made["payments"] += 1
+            else:
+                last = con.execute("SELECT MAX(month) m FROM huis_rent WHERE part=?", (r["part"],)).fetchone()["m"] or 0
+                con.execute("INSERT INTO huis_rent(part, date, amount, month) VALUES(?,?,?,?)", (r["part"], d, amt, last + 1))
+                made["rent"] += 1
+        return made
 
     if action == "payment/delete":
         con.execute("DELETE FROM huis_payment WHERE id=?", (int(ctx.body().get("id") or 0),))

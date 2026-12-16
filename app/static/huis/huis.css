@@ -17,3 +17,6 @@ table.t tr.total td{font-weight:800;border-top:2px solid var(--ink)}
 .mailbox pre{white-space:pre-wrap;font-family:inherit;font-size:15px;margin:8px 0 0}
 .linkbtn{background:none;border:none;color:var(--blue);cursor:pointer;padding:0 4px;font-size:13px}
 .tablewrap{overflow-x:auto}
+table.t select { width: auto; min-width: 90px; padding: 6px 8px; }
+.tablewrap { overflow-x: auto; }
+table.t td.l, table.t th.l { text-align: left; }

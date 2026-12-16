@@ -30,7 +30,7 @@ async function render() {
   if (!b) return;
   ME = b.me;
   const [route, a] = location.hash.replace(/^#\/?/, "").split("/");
-  const views = { "": viewHome, new: viewNew, settings: viewSettings, email: viewEmail, ledger: viewLedger, rent: viewRent };
+  const views = { "": viewHome, new: viewNew, bank: viewBank, settings: viewSettings, email: viewEmail, ledger: viewLedger, rent: viewRent };
   window.scrollTo(0, 0);
   try { await (views[route] || viewHome)(a); } catch (e) { app.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
 }
@@ -57,7 +57,8 @@ async function viewHome() {
     <h2>What do you want to do?</h2>
     <div class="grid">
       <a class="card tile sel" href="#/new"><h3>📄 New Tshwane invoice</h3><div class="muted small">Upload the PDF: the split is calculated for you.</div></a>
-      <a class="card tile" href="#/ledger/flat"><h3>💰 Record a payment</h3><div class="muted small">What the agent paid for the Flat or House.</div></a>
+      <a class="card tile" href="#/bank"><h3>🏦 Upload bank statement</h3><div class="muted small">The app finds the agent's payments (W&L and rent).</div></a>
+      <a class="card tile" href="#/ledger/flat"><h3>💰 Record a payment</h3><div class="muted small">By hand: what the agent paid for the Flat or House.</div></a>
       <a class="card tile" href="/api/m/huis/xlsx"><h3>⬇️ Download spreadsheet</h3><div class="muted small">Same layout as Renting_House_2026, for Google Sheets.</div></a>
       <a class="card tile" href="#/email"><h3>📧 E-mail to the agent</h3><div class="muted small">Ready-made e-mail with the amounts.</div></a>
       <a class="card tile" href="#/rent"><h3>🏡 Rent received</h3><div class="muted small">Monthly rent for Flat and House.</div></a>
@@ -129,14 +130,14 @@ async function viewLedger(part) {
     <form class="card" id="pf" style="margin-top:12px"><h3>Record a payment from the agent</h3>
       <div class="check-grid"><div><label>Date received</label><input type="date" name="date" value="${todayIso()}"></div>
       <div><label>Amount (R)</label><input type="number" step="0.01" name="amount" required></div>
-      <div><label>For invoice</label><select name="invoice_id">${L.rows.map(r => `<option value="${r.invoice_id}" ${open[0] && open[0].invoice_id === r.invoice_id ? "selected" : ""}>${dmy(r.date)} (${R(r.outstanding)} open)</option>`).join("")}</select></div></div>
+      <div><label>For invoice</label><select name="invoice_id"><option value="auto" selected>Spread over open invoices (oldest first)</option>${L.rows.map(r => `<option value="${r.invoice_id}" >${dmy(r.date)} (${R(r.outstanding)} open)</option>`).join("")}</select></div></div>
       <p><button>Add payment</button></p></form>
     <div class="card tablewrap" style="margin-top:12px"><table class="t"><tr><th>Date Tshwane</th><th>Invoiced</th><th>Date received</th><th>Received</th><th>Outstanding</th></tr>
       ${L.rows.map(r => `<tr><td>${dmy(r.date)}</td><td>${R(r.invoiced)}</td>
         <td>${r.payments.map(p => `${dmy(p.date)} <button class="linkbtn" data-del="${p.id}" title="delete">✕</button>`).join("<br>")}</td>
         <td>${r.payments.map(p => R(p.amount)).join("<br>")}</td><td class="${r.outstanding > 0.005 ? "pos" : r.outstanding < -0.005 ? "neg" : ""}">${R(r.outstanding)}</td></tr>`).join("")}
       <tr class="total"><td>Total outstanding</td><td></td><td></td><td></td><td>${R(L.total)}</td></tr></table></div>
-    <p class="small muted">Tip: a bank-statement upload comes in a next step. For now, enter what the agent paid.</p>`;
+    <p class="small muted">Tip: use <a href="#/bank">🏦 Upload bank statement</a> to add the agent's payments automatically.</p>`;
   $("#pf").onsubmit = async e => {
     e.preventDefault();
     try { await api("payment/add", { part, ...Object.fromEntries(new FormData(e.target)) }); toast("Saved ✅"); render(); } catch (err) { toast(err.message); }
@@ -145,6 +146,45 @@ async function viewLedger(part) {
     if (!confirm("Delete this payment?")) return;
     await api("payment/delete", { id: +b.dataset.del }); render();
   });
+}
+
+// ---------- bank statement ----------
+async function viewBank() {
+  app.innerHTML = `<a href="#/">← Back</a><h1>🏦 Bank statement</h1>
+    <div class="card"><p>Choose the bank statement (PDF). The app only looks at <b>incoming payments</b> and suggests which ones are from the agent.
+      <br><span class="small muted">🔒 The statement itself is not saved: only the lines you tick below.</span></p>
+      <input type="file" accept="application/pdf" id="bf"><p id="bs" class="muted"></p></div><div id="rows"></div>`;
+  $("#bf").onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    $("#bs").textContent = "Reading…";
+    try {
+      const r = await api("bank/read", { file: await fileB64(f) });
+      $("#bs").textContent = r.rows.length ? `Found ${r.rows.length} incoming payments. Tick the ones from the agent and check the type.` : "No incoming payments found in this statement.";
+      showRows(r.rows);
+    } catch (err) { $("#bs").textContent = "❌ " + err.message; }
+  };
+  function showRows(rows) {
+    if (!rows.length) { $("#rows").innerHTML = ""; return; }
+    $("#rows").innerHTML = `<div class="card tablewrap"><table class="t"><tr><th>Use</th><th>Date</th><th class="l">Description</th><th>Amount</th><th class="l">Type</th><th class="l">For</th></tr>
+      ${rows.map((r, i) => `<tr><td><input type="checkbox" data-i="${i}" data-f="use" ${r.use ? "checked" : ""} style="width:auto"></td><td>${dmy(r.date)}</td>
+        <td class="l" style="white-space:normal;min-width:180px">${esc(r.desc)}${r.duplicate ? `<br><span class="status" style="background:#eee;color:#555;border-radius:6px;padding:1px 6px;font-size:12px">already recorded</span>` : ""}</td>
+        <td>${R(r.amount)}</td>
+        <td class="l"><select data-i="${i}" data-f="kind"><option value="">–</option><option value="wl" ${r.kind === "wl" ? "selected" : ""}>W&L (municipal)</option><option value="rent" ${r.kind === "rent" ? "selected" : ""}>Rent</option></select></td>
+        <td class="l"><select data-i="${i}" data-f="part"><option value="">–</option><option value="flat" ${r.part === "flat" ? "selected" : ""}>Flat</option><option value="house" ${r.part === "house" ? "selected" : ""}>House</option></select></td></tr>`).join("")}</table>
+      <p class="small muted">W&L payments are spread over the open invoices, oldest first. Rent goes to "Rent received".</p>
+      <p><button id="save">💾 Save the ticked lines</button></p></div>`;
+    $("#rows").querySelectorAll("[data-i]").forEach(el => el.onchange = () => {
+      const r = rows[+el.dataset.i];
+      r[el.dataset.f] = el.type === "checkbox" ? el.checked : el.value;
+    });
+    $("#save").onclick = async () => {
+      const bad = rows.find(r => r.use && (!r.kind || !r.part));
+      if (bad) return toast("Choose the type and Flat/House for every ticked line.");
+      const res = await api("bank/save", { rows });
+      toast(`Saved: ${res.payments} W&L payment(s), ${res.rent} rent payment(s) ✅`);
+      location.hash = "#/";
+    };
+  }
 }
 
 // ---------- rent ----------
